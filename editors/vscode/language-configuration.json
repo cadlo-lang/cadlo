@@ -1,0 +1,14 @@
+{
+  "comments": { "lineComment": "#" },
+  "brackets": [["(", ")"], ["[", "]"], ["{", "}"]],
+  "autoClosingPairs": [
+    { "open": "(", "close": ")" },
+    { "open": "[", "close": "]" },
+    { "open": "{", "close": "}" },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  ],
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(?:(?:export\\s+)?function|module|struct|record|enum|if|elseif|else|for|match|case)\\b",
+    "decreaseIndentPattern": "^\\s*(?:end|elseif|else|case)\\b"
+  }
+}

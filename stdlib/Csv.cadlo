@@ -1,0 +1,33 @@
+module Csv
+    public Read, read, rows, column, field, line
+
+    enum Read
+        Data(CsvTable)
+        Error(I64, String)
+    end
+
+    function read(path::String) -> Read
+        ok, table, row, message = __host_read_csv(path)
+        if ok
+            return Read.Data(table)
+        end
+        return Read.Error(row, message)
+    end
+
+    function rows(table::CsvTable) -> I64
+        return __host_csv_rows(table)
+    end
+
+    # A missing heading returns 0. Successful indices start at 1.
+    function column(table::CsvTable, heading::String) -> I64
+        return __host_csv_column(table, heading)
+    end
+
+    function field(table::CsvTable, row::I64, column::I64) -> String
+        return __host_csv_field(table, row, column)
+    end
+
+    function line(table::CsvTable, row::I64) -> I64
+        return __host_csv_line(table, row)
+    end
+end

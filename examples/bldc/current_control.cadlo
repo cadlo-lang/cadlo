@@ -1,0 +1,416 @@
+import std.Math
+
+const CURRENT_PERIOD_S = 0.0001
+const SPEED_PERIOD_TICKS = 10
+const SPEED_RAMP_STEP_RPM = 1.5
+const STARTUP_TIMEOUT_TICKS = 5000
+const HALL_WINDOW = 6
+
+struct CurrentState
+    integral_d::F64
+    integral_q::F64
+end
+
+struct CurrentInput
+    i_a::F64
+    i_b::F64
+    angle_rad::F64
+    target_d::F64
+    target_q::F64
+    voltage_limit::F64
+end
+
+struct CurrentOutput
+    i_d::F64
+    i_q::F64
+    next_integral_d::F64
+    next_integral_q::F64
+    v_alpha::F64
+    v_beta::F64
+    saturated::Bool
+end
+
+function current_step(state::CurrentState, input::CurrentInput) -> CurrentOutput
+    kp = 2.0
+    ki = 800.0
+
+    # Clarke transform for balanced three-wire phase currents.
+    i_alpha = input.i_a
+    i_beta = (input.i_a + 2.0 * input.i_b) / sqrt(3.0)
+
+    # Park transform using the supplied electrical rotor angle.
+    c = cos(input.angle_rad)
+    s = sin(input.angle_rad)
+    i_d = c * i_alpha + s * i_beta
+    i_q = c * i_beta - s * i_alpha
+    error_d = input.target_d - i_d
+    error_q = input.target_q - i_q
+
+    integral_d = state.integral_d + ki * CURRENT_PERIOD_S * error_d
+    integral_q = state.integral_q + ki * CURRENT_PERIOD_S * error_q
+    v_d = kp * error_d + integral_d
+    v_q = kp * error_q + integral_q
+
+    # Limit the vector as a whole; freeze both integrators when it saturates.
+    magnitude = sqrt(v_d * v_d + v_q * v_q)
+    saturated = magnitude > input.voltage_limit
+    if saturated
+        scale = input.voltage_limit / magnitude
+        v_d = v_d * scale
+        v_q = v_q * scale
+        integral_d = state.integral_d
+        integral_q = state.integral_q
+    end
+
+    # Inverse Park transform into the stationary inverter frame.
+    v_alpha = c * v_d - s * v_q
+    v_beta = s * v_d + c * v_q
+    return CurrentOutput(i_d, i_q, integral_d, integral_q, v_alpha, v_beta, saturated)
+end
+
+enum DriveFault
+    Clear
+    InvalidHall
+    HallSequence
+    StaleHall
+    InvalidEdgeTime
+    InvalidCurrent
+    StartupTimeout
+    MissedTick
+end
+
+struct HallState
+    sector::I64
+    last_edge::I64
+    interval::I64
+    fault::DriveFault
+end
+
+struct HallEstimate
+    state::HallState
+    angle_rad::F64
+    ready::Bool
+end
+
+module Hall
+    public Sample, init, step
+
+    struct Sample
+        tick::I64
+        code::I64
+        reset::Bool
+    end
+
+    function init() -> HallState
+        return HallState(sector = 0, last_edge = -1, interval = 0, fault = DriveFault.Clear)
+    end
+
+    function sector_from_code(code::I64) -> I64
+        if code == 1
+            return 1
+        elseif code == 5
+            return 2
+        elseif code == 4
+            return 3
+        elseif code == 6
+            return 4
+        elseif code == 2
+            return 5
+        elseif code == 3
+            return 6
+        else
+            return 0
+        end
+    end
+
+    function fault(state::HallState, reason::DriveFault) -> HallEstimate
+        return HallEstimate(update(state, fault = reason), 0.0, false)
+    end
+
+    function step(state::HallState, sample::Sample) -> HallEstimate
+        tick = sample.tick
+        if sample.reset
+            state = init()
+        end
+        if state.fault != DriveFault.Clear
+            return HallEstimate(state, 0.0, false)
+        end
+
+        sector = sector_from_code(sample.code)
+        if sector == 0
+            return fault(state, DriveFault.InvalidHall)
+        end
+        if state.sector == 0
+            # A first sample provides a sector but no edge timestamp.
+            return HallEstimate(update(state, sector = sector), 0.0, false)
+        end
+
+        if tick < state.last_edge
+            return fault(state, DriveFault.InvalidEdgeTime)
+        end
+        if state.interval > 0
+            elapsed = tick - state.last_edge
+            remaining = elapsed - state.interval
+            # A legal new edge exactly on the deadline is usable. A later one is stale.
+            if remaining > state.interval || (remaining == state.interval && sector == state.sector)
+                return fault(state, DriveFault.StaleHall)
+            end
+        end
+
+        if sector != state.sector
+            expected = state.sector + 1
+            if expected == 7
+                expected = 1
+            end
+            if sector != expected
+                return fault(state, DriveFault.HallSequence)
+            end
+            interval = 0
+            if state.last_edge >= 0
+                if tick <= state.last_edge
+                    return fault(state, DriveFault.InvalidEdgeTime)
+                end
+                interval = tick - state.last_edge
+            end
+            state = update(state, sector = sector, last_edge = tick, interval = interval)
+        end
+
+        if state.interval == 0
+            return HallEstimate(state, 0.0, false)
+        end
+        elapsed = tick - state.last_edge
+        fraction = F64(elapsed) / F64(state.interval)
+        if fraction > 1.0
+            fraction = 1.0
+        end
+        sector_width = 3.141592653589793 / 3.0
+        angle_rad = (F64(state.sector - 1) + fraction) * sector_width
+        return HallEstimate(state, angle_rad, true)
+    end
+end
+
+# Keep the replay adapter's existing entry point and wire format.
+function hall_step(state::HallState, tick::I64, code::I64, reset::Bool) -> HallEstimate
+    return Hall.step(state, Hall.Sample(tick = tick, code = code, reset = reset))
+end
+
+struct EdgePeriods
+    values::Vec{I64, 6}
+    next::I64
+    count::I64
+    total::I64
+end
+
+struct SpeedState
+    next_tick::I64
+    ramp_rpm::F64
+    integral::F64
+    q_reference::F64
+    measured_rpm::F64
+end
+
+enum DriveMode
+    Disabled
+    Starting
+    Running
+    Fault
+end
+
+struct DriveState
+    mode::DriveMode
+    fault::DriveFault
+    start_tick::I64
+    last_tick::I64
+    hall::HallState
+    periods::EdgePeriods
+    speed::SpeedState
+    current::CurrentState
+end
+
+struct DriveInput
+    tick::I64
+    hall_code::I64
+    start::Bool
+    reset::Bool
+    currents_valid::Bool
+    i_a::F64
+    i_b::F64
+    target_rpm::F64
+end
+
+struct DriveStatus
+    mode::DriveMode
+    fault::DriveFault
+    angle_rad::F64
+    measured_rpm::F64
+    ramp_rpm::F64
+    q_reference::F64
+    applied_q::F64
+    speed_integral::F64
+    integral_d::F64
+    integral_q::F64
+    v_alpha::F64
+    v_beta::F64
+    enabled::Bool
+    saturated::Bool
+    speed_updated::Bool
+end
+
+function drive_init() -> DriveState
+    return DriveState(
+        mode = DriveMode.Disabled, fault = DriveFault.Clear, start_tick = 0, last_tick = -1,
+        hall = Hall.init(),
+        periods = EdgePeriods(values = [0, 0, 0, 0, 0, 0], next = 1, count = 0, total = 0),
+        speed = SpeedState(next_tick = 0, ramp_rpm = 0.0, integral = 0.0,
+                           q_reference = 0.0, measured_rpm = 0.0),
+        current = CurrentState(integral_d = 0.0, integral_q = 0.0)
+    )
+end
+
+function stopped_status(state::DriveState) -> DriveStatus
+    return DriveStatus(
+        mode = state.mode, fault = state.fault, angle_rad = 0.0, measured_rpm = 0.0,
+        ramp_rpm = 0.0, q_reference = 0.0, applied_q = 0.0, speed_integral = 0.0,
+        integral_d = 0.0, integral_q = 0.0, v_alpha = 0.0, v_beta = 0.0,
+        enabled = false, saturated = false, speed_updated = false
+    )
+end
+
+function drive_fault(reason::DriveFault) -> (DriveState, DriveStatus)
+    failed = update(drive_init(), mode = DriveMode.Fault, fault = reason)
+    return (failed, stopped_status(failed))
+end
+
+function store_period(previous::EdgePeriods, interval::I64) -> EdgePeriods
+    count = previous.count
+    if count < HALL_WINDOW
+        count = count + 1
+    end
+    slot = previous.next
+    next_slot = slot + 1
+    if slot == HALL_WINDOW
+        next_slot = 1
+    end
+    total = previous.total - previous.values[slot] + interval
+    return EdgePeriods(values = setindex(previous.values, interval, slot),
+                       next = next_slot, count = count, total = total)
+end
+
+function measured_rpm(periods::EdgePeriods) -> F64
+    if periods.count == 0
+        return 0.0
+    end
+    # 60 s/min divided by (4 pole pairs * 6 sectors * 100 us/tick).
+    return 25000.0 * F64(periods.count) / F64(periods.total)
+end
+
+function update_speed(previous::SpeedState, tick::I64, target_rpm::F64, measurement::F64) -> SpeedState
+    ramp = previous.ramp_rpm
+    if target_rpm > ramp + SPEED_RAMP_STEP_RPM
+        ramp = ramp + SPEED_RAMP_STEP_RPM
+    elseif target_rpm < ramp - SPEED_RAMP_STEP_RPM
+        ramp = ramp - SPEED_RAMP_STEP_RPM
+    else
+        ramp = target_rpm
+    end
+    error = ramp - previous.measured_rpm
+    p = 0.017 * error
+    integral = previous.integral + 0.00021 * error
+    requested = p + integral
+    if (requested > 3.0 && error > 0.0) || (requested < 0.0 && error < 0.0)
+        integral = previous.integral
+    end
+    return SpeedState(next_tick = tick + SPEED_PERIOD_TICKS, ramp_rpm = ramp, integral = integral,
+                      q_reference = Math.clamp(p + integral, 0.0, 3.0), measured_rpm = measurement)
+end
+
+function drive_step(previous::DriveState, input::DriveInput) -> (DriveState, DriveStatus)
+    if input.reset
+        disabled = drive_init()
+        return (disabled, stopped_status(disabled))
+    end
+    mode = previous.mode
+    start_tick = previous.start_tick
+    match previous.mode
+    case DriveMode.Disabled
+        if !input.start
+            return (previous, stopped_status(previous))
+        end
+        mode = DriveMode.Starting
+        start_tick = input.tick
+    case DriveMode.Starting
+        if input.tick != previous.last_tick + 1
+            return drive_fault(DriveFault.MissedTick)
+        end
+    case DriveMode.Running
+        if input.tick != previous.last_tick + 1
+            return drive_fault(DriveFault.MissedTick)
+        end
+    case DriveMode.Fault
+        return (previous, stopped_status(previous))
+    end
+    if !input.currents_valid
+        return drive_fault(DriveFault.InvalidCurrent)
+    end
+    hall_sample = Hall.Sample(tick = input.tick, code = input.hall_code, reset = false)
+    hall = Hall.step(previous.hall, hall_sample)
+    if hall.state.fault != DriveFault.Clear
+        return drive_fault(hall.state.fault)
+    end
+    periods = previous.periods
+    if hall.state.interval > 0 && hall.state.last_edge != previous.hall.last_edge
+        periods = store_period(periods, hall.state.interval)
+    end
+    rpm = measured_rpm(periods)
+    angle = hall.angle_rad
+    if !hall.ready
+        angle = (F64(hall.state.sector) - 0.5) * (3.141592653589793 / 3.0)
+    end
+
+    old_speed = previous.speed
+    speed = update(old_speed, measured_rpm = rpm)
+    updated = false
+    applied_q = old_speed.q_reference
+    if mode == DriveMode.Starting
+        ticks = input.tick - start_tick
+        applied_q = 0.004 * F64(ticks)
+        if applied_q > 2.0
+            applied_q = 2.0
+        end
+        speed = update(speed, q_reference = applied_q)
+        if hall.ready && rpm >= 150.0
+            # At handoff the speed error is zero and the PI inherits the current reference.
+            speed = update(speed, next_tick = input.tick + SPEED_PERIOD_TICKS,
+                           ramp_rpm = rpm, integral = applied_q)
+            mode = DriveMode.Running
+            updated = true
+        elseif ticks >= STARTUP_TIMEOUT_TICKS
+            return drive_fault(DriveFault.StartupTimeout)
+        end
+    elseif input.tick >= old_speed.next_tick
+        # This tick's current loop consumes the previously published reference.
+        speed = update_speed(old_speed, input.tick, input.target_rpm, rpm)
+        updated = true
+    end
+
+    current_input = CurrentInput(
+        i_a = input.i_a,
+        i_b = input.i_b,
+        angle_rad = angle,
+        target_d = 0.0,
+        target_q = applied_q,
+        voltage_limit = 24.0 / sqrt(3.0),
+    )
+    actual = current_step(previous.current, current_input)
+    current = CurrentState(actual.next_integral_d, actual.next_integral_q)
+    next = update(previous, mode = mode, start_tick = start_tick, last_tick = input.tick,
+                  hall = hall.state, periods = periods, speed = speed, current = current)
+    status = DriveStatus(
+        mode = mode, fault = DriveFault.Clear, angle_rad = angle, measured_rpm = rpm,
+        ramp_rpm = speed.ramp_rpm, q_reference = speed.q_reference, applied_q = applied_q,
+        speed_integral = speed.integral, integral_d = current.integral_d,
+        integral_q = current.integral_q, v_alpha = actual.v_alpha, v_beta = actual.v_beta,
+        enabled = true, saturated = actual.saturated, speed_updated = updated
+    )
+    return (next, status)
+end

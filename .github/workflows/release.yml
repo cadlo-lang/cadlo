@@ -1,0 +1,99 @@
+name: Cadlo release packages
+
+# Runs only for a release tag or by hand: automatic CI is off in private repositories.
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux-x64
+            executable: cadlo
+          - runner: windows-latest
+            platform: windows-x64
+            executable: cadlo.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test
+        run: cargo +stable test --locked
+      - name: Build
+        run: cargo +stable build --release --locked --bin cadlo
+      - name: Package
+        shell: pwsh
+        env:
+          CADLO_PLATFORM: ${{ matrix.platform }}
+          CADLO_EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          $archive = ./scripts/package-release.ps1 -Platform $env:CADLO_PLATFORM -Binary "target/release/$env:CADLO_EXECUTABLE"
+          "CADLO_ARCHIVE=$archive" >> $env:GITHUB_ENV
+      - name: Verify the packaged controller workflow
+        shell: pwsh
+        env:
+          CADLO_EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          $smoke = Join-Path $env:RUNNER_TEMP 'cadlo-release-smoke'
+          New-Item -ItemType Directory -Path $smoke | Out-Null
+          if ($env:CADLO_ARCHIVE.EndsWith('.zip')) {
+            Expand-Archive -LiteralPath $env:CADLO_ARCHIVE -DestinationPath $smoke
+          } else {
+            tar -C $smoke -xf $env:CADLO_ARCHIVE
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Set-Location -LiteralPath (Get-ChildItem -LiteralPath $smoke -Directory | Select-Object -First 1).FullName
+          $cadlo = Join-Path (Get-Location) $env:CADLO_EXECUTABLE
+          & $cadlo check examples/closed-loop/ThermalController.cadlo --controller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $cadlo test examples/closed-loop/thermal.cadlo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $cadlo run examples/closed-loop/thermal.cadlo > thermal.csv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-Content -LiteralPath thermal.csv).Count -ne 61) { throw 'Unexpected thermal trace length.' }
+          & $cadlo emit-rust examples/closed-loop/ThermalController.cadlo --output thermal.rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath thermal.rs)) { throw 'The Rust output is missing.' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cadlo-${{ matrix.platform }}
+          path: |
+            target/distribution/*.zip
+            target/distribution/*.tar.gz
+            target/distribution/*.sha256
+          if-no-files-found: error
+
+  draft-release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cadlo-*
+          path: dist
+          merge-multiple: true
+      - name: Create or refresh the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft'); then
+            if [ "$draft" != true ]; then
+              echo 'The release is already published.' >&2
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --generate-notes
+          fi

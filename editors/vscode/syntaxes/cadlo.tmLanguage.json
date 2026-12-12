@@ -1,0 +1,42 @@
+{
+  "name": "Cadlo",
+  "scopeName": "source.cadlo",
+  "patterns": [
+    { "name": "comment.line.number-sign.cadlo", "match": "#.*$" },
+    {
+      "name": "string.quoted.double.cadlo",
+      "begin": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.cadlo" } },
+      "end": "(\")|$",
+      "endCaptures": { "1": { "name": "punctuation.definition.string.end.cadlo" } },
+      "patterns": [{ "name": "constant.character.escape.cadlo", "match": "\\\\." }]
+    },
+    {
+      "match": "\\b(function)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.function.cadlo" },
+        "2": { "name": "entity.name.function.cadlo" }
+      }
+    },
+    {
+      "match": "\\b(struct|record|enum)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.type.cadlo" },
+        "2": { "name": "entity.name.type.cadlo" }
+      }
+    },
+    {
+      "match": "\\b(module)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.namespace.cadlo" },
+        "2": { "name": "entity.name.namespace.cadlo" }
+      }
+    },
+    { "name": "keyword.control.cadlo", "match": "\\b(?:return|if|elseif|else|for|in|match|case|end)\\b" },
+    { "name": "keyword.other.cadlo", "match": "\\b(?:import|public|export|const)\\b" },
+    { "name": "storage.type.cadlo", "match": "\\b(?:Bool|I64|F64|String|CsvTable|Vec|List)\\b" },
+    { "name": "constant.language.boolean.cadlo", "match": "\\b(?:true|false)\\b" },
+    { "name": "constant.numeric.cadlo", "match": "\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\\b" },
+    { "name": "keyword.operator.cadlo", "match": "::|->|==|!=|<=|>=|&&|\\|\\||[=!<>+*/:-]" }
+  ]
+}

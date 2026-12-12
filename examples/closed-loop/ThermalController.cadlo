@@ -1,0 +1,24 @@
+import std.Control
+
+module ThermalController
+    public State, Input, init, step
+
+    struct State
+        integral::F64
+    end
+
+    struct Input
+        temperature_c::F64
+        setpoint_c::F64
+    end
+
+    function init() -> State
+        return State(0.0)
+    end
+
+    function step(previous::State, input::Input) -> (State, F64)
+        config = Control.PI(0.12, 0.02, 1.0, 0.0, 1.0)
+        integral, heater = Control.pi_clamp(config, previous.integral, input.setpoint_c - input.temperature_c)
+        return (State(integral), heater)
+    end
+end

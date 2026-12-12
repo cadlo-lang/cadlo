@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+  <title>Cadlo trace</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 15px/1.5 system-ui, sans-serif;
+      color: #172b43;
+      background: #edf2f7;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1280px; margin: auto; padding: 32px 24px; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    h1 { margin: 0; font-size: clamp(22px, 4vw, 32px); line-height: 1.2; overflow-wrap: anywhere; }
+    #summary { margin: 5px 0 0; color: #465e79; font-size: 13px; }
+    button {
+      background: #fff;
+      color: inherit;
+      border: 1px solid #bdc9d7;
+      border-radius: 6px;
+      padding: 7px 12px;
+      font: inherit;
+      font-size: 13px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .48; cursor: default; }
+    button:focus-visible, canvas:focus-visible, input:focus-visible {
+      outline: 2px solid #2164bb;
+      outline-offset: 3px;
+    }
+    .panel { background: #fff; border: 1px solid #cbd6e2; border-radius: 10px; overflow: hidden; }
+    canvas { display: block; width: 100%; height: clamp(300px, 55vh, 570px); touch-action: none; cursor: crosshair; }
+    #sample {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 20px;
+      min-height: 42px;
+      padding: 8px 16px;
+      border-top: 1px solid #e2e8ee;
+      color: #465e79;
+      font: 13px/1.7 ui-monospace, monospace;
+    }
+    #channels {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 17px;
+      padding: 12px 16px;
+      border-top: 1px solid #e2e8ee;
+      background: #f9fbfd;
+    }
+    label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+    input { accent-color: var(--color); margin: 0; }
+    label span { overflow-wrap: anywhere; }
+    @media (max-width: 600px) {
+      main { padding: 20px 10px; }
+      header { gap: 9px; }
+      #channels { gap: 7px 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1 id="title"></h1>
+        <p id="summary"></p>
+      </div>
+      <button id="reset" type="button" disabled>Reset zoom</button>
+    </header>
+    <section class="panel" aria-label="Trace plot">
+      <canvas id="chart" tabindex="0" aria-label="Time series. Drag to zoom. Use the arrow keys to inspect samples.">
+        This viewer needs a browser with canvas support.
+      </canvas>
+      <div id="sample"></div>
+      <div id="channels" role="group" aria-label="Visible channels"></div>
+    </section>
+  </main>
+  <script type="application/json" id="trace">__CADLO_TRACE_DATA__</script>
+  <script>
+    "use strict";
+    const trace = JSON.parse(document.getElementById("trace").textContent);
+    const canvas = document.getElementById("chart");
+    const context = canvas.getContext("2d");
+    const reset = document.getElementById("reset");
+    const sample = document.getElementById("sample");
+    const summary = document.getElementById("summary");
+    const channels = document.getElementById("channels");
+    const visible = new Set(trace.selection);
+    const samples = trace.x.length;
+    let first = 0;
+    let last = samples - 1;
+    let cursor = null;
+    let drag = null;
+    let geometry;
+
+    document.title = trace.title + " · Cadlo";
+    document.getElementById("title").textContent = trace.title;
+    summary.textContent = samples.toLocaleString() + " samples · " + trace.axis;
+
+    function color(index) {
+      return trace.colors[index % trace.colors.length];
+    }
+
+    for (const [index, series] of trace.series.entries()) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      const name = document.createElement("span");
+      label.style.setProperty("--color", color(index));
+      input.type = "checkbox";
+      input.checked = visible.has(index);
+      name.textContent = series.name;
+      input.addEventListener("change", () => {
+        if (input.checked) visible.add(index);
+        else visible.delete(index);
+        draw();
+      });
+      label.append(input, name);
+      channels.append(label);
+    }
+
+    function bounds(min, max) {
+      if (min !== max) return [min, max];
+      const padding = Math.max(Math.abs(min) * .02, .05);
+      return [Math.max(-Number.MAX_VALUE, min - padding), Math.min(Number.MAX_VALUE, max + padding)];
+    }
+
+    function fraction(value, [min, max]) {
+      return Number.isFinite(max - min)
+        ? (value - min) / (max - min)
+        : (value * .5 - min * .5) / (max * .5 - min * .5);
+    }
+
+    function interpolate([min, max], t) {
+      return min * (1 - t) + max * t;
+    }
+
+    function format(value) {
+      if (value === null) return "—";
+      const magnitude = Math.abs(value);
+      if (magnitude && (magnitude < .001 || magnitude >= 10000)) return value.toExponential(3);
+      return Number(value.toPrecision(6)).toString();
+    }
+
+    function seriesBounds() {
+      let minimum = Infinity;
+      let maximum = -Infinity;
+      for (const index of visible) {
+        const values = trace.series[index].values;
+        for (let i = first; i <= last; i++) {
+          if (values[i] === null) continue;
+          minimum = Math.min(minimum, values[i]);
+          maximum = Math.max(maximum, values[i]);
+        }
+      }
+      return minimum === Infinity ? [0, 1] : bounds(minimum, maximum);
+    }
+
+    function updateSample() {
+      sample.replaceChildren();
+      if (cursor === null) {
+        sample.textContent = "Drag to zoom · Point at the plot to read a sample";
+        return;
+      }
+      const time = document.createElement("span");
+      time.textContent = trace.axis + " " + format(trace.x[cursor]);
+      sample.append(time);
+      for (const index of visible) {
+        const item = document.createElement("span");
+        const series = trace.series[index];
+        item.style.color = color(index);
+        item.textContent = series.name + " " + format(series.values[cursor]);
+        sample.append(item);
+      }
+    }
+
+    function draw() {
+      const {width, height} = canvas.getBoundingClientRect();
+      const density = Math.min(window.devicePixelRatio || 1, 2);
+      if (canvas.width !== Math.round(width * density) || canvas.height !== Math.round(height * density)) {
+        canvas.width = Math.round(width * density);
+        canvas.height = Math.round(height * density);
+      }
+      context.setTransform(density, 0, 0, density, 0, 0);
+      context.clearRect(0, 0, width, height);
+      const left = 72;
+      const top = 24;
+      const right = Math.max(left + 1, width - 27);
+      const bottom = height - 58;
+      const xRange = bounds(trace.x[first], trace.x[last]);
+      const yRange = seriesBounds();
+      geometry = {left, top, right, bottom, xRange};
+      const projectX = value => left + fraction(value, xRange) * (right - left);
+      const projectY = value => bottom - fraction(value, yRange) * (bottom - top);
+      const xDivisions = width < 500 ? 3 : 6;
+
+      context.font = "12px system-ui, sans-serif";
+      context.strokeStyle = "#dce4ec";
+      context.fillStyle = "#465e79";
+      context.lineWidth = 1;
+      context.beginPath();
+      for (let line = 0; line <= 5; line++) {
+        const t = line / 5;
+        const y = bottom - t * (bottom - top);
+        context.moveTo(left, y);
+        context.lineTo(right, y);
+        context.textAlign = "right";
+        context.fillText(format(interpolate(yRange, t)), left - 9, y + 4);
+      }
+      for (let line = 0; line <= xDivisions; line++) {
+        const t = line / xDivisions;
+        const x = left + t * (right - left);
+        context.moveTo(x, top);
+        context.lineTo(x, bottom);
+        context.textAlign = "center";
+        context.fillText(format(interpolate(xRange, t)), x, bottom + 21);
+      }
+      context.stroke();
+      context.fillText(trace.axis, (left + right) / 2, bottom + 43);
+      context.save();
+      context.beginPath();
+      context.rect(left, top, right - left, bottom - top);
+      context.clip();
+      context.lineWidth = 1.8;
+      context.lineCap = "round";
+      context.lineJoin = "round";
+      for (const index of visible) {
+        const values = trace.series[index].values;
+        context.strokeStyle = color(index);
+        context.beginPath();
+        let connected = false;
+        for (let i = first; i <= last; i++) {
+          if (values[i] === null) {
+            connected = false;
+            continue;
+          }
+          const x = projectX(trace.x[i]);
+          const y = projectY(values[i]);
+          if (connected) context.lineTo(x, y);
+          else {
+            context.moveTo(x, y);
+            context.lineTo(x, y);
+          }
+          connected = true;
+        }
+        context.stroke();
+      }
+      if (cursor !== null) {
+        context.strokeStyle = "#67819e";
+        context.lineWidth = 1;
+        const x = projectX(trace.x[cursor]);
+        context.beginPath();
+        context.moveTo(x, top);
+        context.lineTo(x, bottom);
+        context.stroke();
+      }
+      if (drag !== null) {
+        context.fillStyle = "#2164bb24";
+        context.fillRect(Math.min(drag.start, drag.end), top, Math.abs(drag.end - drag.start), bottom - top);
+      }
+      context.restore();
+      updateSample();
+    }
+
+    function position(event) {
+      const rect = canvas.getBoundingClientRect();
+      return {x: event.clientX - rect.left, y: event.clientY - rect.top};
+    }
+
+    function closest(x) {
+      const {left, right, xRange} = geometry;
+      const t = Math.max(0, Math.min(1, (x - left) / (right - left)));
+      const value = interpolate(xRange, t);
+      let lo = first;
+      let hi = last;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (trace.x[mid] < value) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > first && value - trace.x[lo - 1] < trace.x[lo] - value) return lo - 1;
+      return lo;
+    }
+
+    canvas.addEventListener("pointermove", event => {
+      const {x, y} = position(event);
+      if (drag !== null) drag.end = x;
+      cursor = drag !== null || (
+        x >= geometry.left && x <= geometry.right && y >= geometry.top && y <= geometry.bottom
+      ) ? closest(x) : null;
+      draw();
+    });
+    canvas.addEventListener("pointerleave", () => {
+      if (drag === null) {
+        cursor = null;
+        draw();
+      }
+    });
+    canvas.addEventListener("pointerdown", event => {
+      const {x, y} = position(event);
+      if (event.button !== 0 || drag !== null ||
+          x < geometry.left || x > geometry.right || y < geometry.top || y > geometry.bottom) return;
+      drag = {start: x, end: x};
+      canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener("pointerup", event => {
+      if (drag === null) return;
+      const {x} = position(event);
+      if (Math.abs(x - drag.start) >= 8) {
+        const start = closest(Math.min(x, drag.start));
+        const end = closest(Math.max(x, drag.start));
+        if (start < end) {
+          first = start;
+          last = end;
+          cursor = null;
+          reset.disabled = first === 0 && last === samples - 1;
+          summary.textContent = (last - first + 1).toLocaleString() + " of " + samples.toLocaleString() + " samples · " + trace.axis;
+        }
+      }
+      drag = null;
+      draw();
+    });
+    canvas.addEventListener("lostpointercapture", () => {
+      if (drag !== null) {
+        drag = null;
+        draw();
+      }
+    });
+    canvas.addEventListener("keydown", event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const offset = event.key === "ArrowLeft" ? -1 : 1;
+      cursor = cursor === null ? first : Math.max(first, Math.min(last, cursor + offset));
+      draw();
+    });
+    reset.addEventListener("click", () => {
+      first = 0;
+      last = samples - 1;
+      cursor = null;
+      reset.disabled = true;
+      summary.textContent = samples.toLocaleString() + " samples · " + trace.axis;
+      draw();
+    });
+    new ResizeObserver(draw).observe(canvas);
+    draw();
+  </script>
+</body>
+</html>

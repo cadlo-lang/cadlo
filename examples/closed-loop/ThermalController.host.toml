@@ -1,0 +1,3 @@
+[entrypoints]
+init = "ThermalController.init"
+step = "ThermalController.step"

@@ -1,0 +1,10 @@
+tick,temperature_c,sensor_ok,expected_heating,expected_output
+0,20.0,true,false,false
+1,19.0,true,true,true
+2,20.5,true,true,true
+3,21.0,true,false,false
+4,20.0,true,false,false
+5,18.5,true,true,true
+6,18.5,false,false,false
+7,20.0,true,false,false
+8,18.5,true,true,true

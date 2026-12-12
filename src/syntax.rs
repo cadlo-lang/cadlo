@@ -1,0 +1,1112 @@
+use std::mem::discriminant;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Diagnostic {
+    pub code: &'static str,
+    pub span: Span,
+    pub message: String,
+}
+
+impl Diagnostic {
+    pub fn new(code: &'static str, span: Span, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            span,
+            message: message.into(),
+        }
+    }
+
+    pub fn render(&self, path: &str, source: &str) -> String {
+        let prefix = &source[..self.span.start];
+        let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+        let line_text = source[self.span.start - prefix.rsplit('\n').next().unwrap().len()..]
+            .split('\n')
+            .next()
+            .unwrap()
+            .trim_end_matches('\r');
+        let width = source[self.span.start..self.span.end]
+            .split('\n')
+            .next()
+            .unwrap()
+            .trim_end_matches('\r')
+            .chars()
+            .count()
+            .max(1);
+        format!(
+            "{path}:{line}:{column}: error[{}]: {}\n  {line_text}\n  {}{}",
+            self.code,
+            self.message,
+            " ".repeat(column - 1),
+            "^".repeat(width)
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+}
+
+impl Name {
+    fn append(&mut self, segment: &Self) {
+        self.text.push('.');
+        self.text.push_str(&segment.text);
+        self.span.end = segment.span.end;
+    }
+}
+
+#[derive(Debug)]
+pub struct File {
+    pub root: Scope,
+    pub modules: Vec<Module>,
+    pub imports: Vec<Import>,
+}
+
+#[derive(Debug)]
+pub struct Import {
+    pub package: Option<Name>,
+    pub module: Name,
+}
+
+#[derive(Debug)]
+pub struct Module {
+    pub name: Name,
+    pub scope: Scope,
+}
+
+#[derive(Debug, Default)]
+pub struct Scope {
+    pub records: Vec<Record>,
+    pub enums: Vec<Enum>,
+    pub constants: Vec<(Name, Expr)>,
+    pub functions: Vec<Function>,
+    pub public: Vec<Name>,
+}
+
+#[derive(Debug)]
+pub struct Enum {
+    pub name: Name,
+    pub variants: Vec<(Name, Vec<TypeRef>)>,
+}
+
+#[derive(Debug)]
+pub struct Record {
+    pub name: Name,
+    pub fields: Vec<(Name, TypeRef)>,
+}
+
+#[derive(Debug)]
+pub struct Function {
+    pub name: Name,
+    pub exported: bool,
+    pub parameters: Vec<(Name, TypeRef)>,
+    pub result: TypeRef,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug)]
+pub enum TypeRef {
+    Named(Name),
+    Tuple(Vec<TypeRef>),
+    Vector(Box<TypeRef>, usize),
+    List(Box<TypeRef>),
+}
+
+#[derive(Debug)]
+pub enum Stmt {
+    Assign(Vec<Name>, Expr),
+    Evaluate(Expr),
+    For {
+        index: Name,
+        first: Expr,
+        last: Expr,
+        body: Vec<Stmt>,
+    },
+    If {
+        branches: Vec<(Expr, Vec<Stmt>)>,
+        otherwise: Vec<Stmt>,
+    },
+    Match {
+        value: Expr,
+        arms: Vec<MatchArm>,
+    },
+    Return(Expr),
+}
+
+#[derive(Debug)]
+pub struct MatchArm {
+    pub ty: Name,
+    pub variant: Name,
+    pub bindings: Vec<Name>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+impl Expr {
+    pub fn path(&self) -> Option<Name> {
+        let mut parts = Vec::new();
+        let mut value = self;
+        while let ExprKind::Field(base, name) = &value.kind {
+            parts.push(name.text.as_str());
+            value = base;
+        }
+        let ExprKind::Name(name) = &value.kind else {
+            return None;
+        };
+        parts.push(&name.text);
+        parts.reverse();
+        Some(Name {
+            text: parts.join("."),
+            span: self.span,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum ExprKind {
+    Name(Name),
+    Bool(bool),
+    I64(i64),
+    F64(f64),
+    String(String),
+    Tuple(Vec<Expr>),
+    Vector(Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Field(Box<Expr>, Name),
+    Call(Name, Vec<(Option<Name>, Expr)>),
+    Unary(Unary, Box<Expr>),
+    Binary(Binary, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Unary {
+    Not,
+    Neg,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Binary {
+    Or,
+    And,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind<'a> {
+    Name(&'a str),
+    Number(&'a str),
+    String(&'a str),
+    True,
+    False,
+    Record,
+    Import,
+    Module,
+    Public,
+    Enum,
+    Const,
+    Export,
+    Function,
+    Return,
+    If,
+    For,
+    In,
+    ElseIf,
+    Else,
+    Match,
+    Case,
+    End,
+    Newline,
+    Eof,
+    Invalid,
+    Open,
+    Close,
+    LeftBracket,
+    RightBracket,
+    LeftBrace,
+    RightBrace,
+    Comma,
+    Dot,
+    TypeSep,
+    Colon,
+    Arrow,
+    Assign,
+    Not,
+    Op(Binary),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Token<'a> {
+    kind: Kind<'a>,
+    span: Span,
+}
+
+fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
+    let mut tokens = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut cursor = 0;
+    while cursor < source.len() {
+        let start = cursor;
+        let mut chars = source[cursor..].chars();
+        let ch = chars.next().unwrap();
+        cursor += ch.len_utf8();
+        let kind = match ch {
+            '\n' => Kind::Newline,
+            ch if ch.is_whitespace() => continue,
+            '#' => {
+                cursor += source[cursor..].find('\n').unwrap_or(source.len() - cursor);
+                continue;
+            }
+            ch if ch.is_ascii_alphabetic() || ch == '_' => {
+                while source
+                    .as_bytes()
+                    .get(cursor)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    cursor += 1;
+                }
+                match &source[start..cursor] {
+                    "true" => Kind::True,
+                    "false" => Kind::False,
+                    "struct" | "record" => Kind::Record,
+                    "import" => Kind::Import,
+                    "module" => Kind::Module,
+                    "public" => Kind::Public,
+                    "enum" => Kind::Enum,
+                    "const" => Kind::Const,
+                    "export" => Kind::Export,
+                    "function" => Kind::Function,
+                    "return" => Kind::Return,
+                    "if" => Kind::If,
+                    "for" => Kind::For,
+                    "in" => Kind::In,
+                    "elseif" => Kind::ElseIf,
+                    "else" => Kind::Else,
+                    "match" => Kind::Match,
+                    "case" => Kind::Case,
+                    "end" => Kind::End,
+                    name => Kind::Name(name),
+                }
+            }
+            ch if ch.is_ascii_digit() => {
+                let bytes = source.as_bytes();
+                while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
+                    cursor += 1;
+                }
+                if bytes.get(cursor) == Some(&b'.')
+                    && bytes.get(cursor + 1).is_some_and(u8::is_ascii_digit)
+                {
+                    cursor += 1;
+                    while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
+                        cursor += 1;
+                    }
+                }
+                if matches!(bytes.get(cursor), Some(b'e' | b'E')) {
+                    cursor += 1;
+                    if matches!(bytes.get(cursor), Some(b'+' | b'-')) {
+                        cursor += 1;
+                    }
+                    while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
+                        cursor += 1;
+                    }
+                }
+                Kind::Number(&source[start..cursor])
+            }
+            '"' => {
+                let mut escaped = false;
+                let mut closed = false;
+                for next in source[cursor..].chars() {
+                    if next == '\n' || next == '\r' {
+                        break;
+                    }
+                    cursor += next.len_utf8();
+                    if next == '"' && !escaped {
+                        closed = true;
+                        break;
+                    }
+                    escaped = next == '\\' && !escaped;
+                }
+                if closed {
+                    Kind::String(&source[start + 1..cursor - 1])
+                } else {
+                    diagnostics.push(Diagnostic::new(
+                        "E0004",
+                        Span { start, end: cursor },
+                        "unterminated string literal",
+                    ));
+                    Kind::Invalid
+                }
+            }
+            _ => {
+                let pair = match (ch, chars.next()) {
+                    (':', Some(':')) => Some(Kind::TypeSep),
+                    ('-', Some('>')) => Some(Kind::Arrow),
+                    ('<', Some('=')) => Some(Kind::Op(Binary::Le)),
+                    ('>', Some('=')) => Some(Kind::Op(Binary::Ge)),
+                    ('=', Some('=')) => Some(Kind::Op(Binary::Eq)),
+                    ('!', Some('=')) => Some(Kind::Op(Binary::Ne)),
+                    ('&', Some('&')) => Some(Kind::Op(Binary::And)),
+                    ('|', Some('|')) => Some(Kind::Op(Binary::Or)),
+                    _ => None,
+                };
+                if let Some(kind) = pair {
+                    cursor += 1;
+                    kind
+                } else {
+                    match ch {
+                        '(' => Kind::Open,
+                        ')' => Kind::Close,
+                        '[' => Kind::LeftBracket,
+                        ']' => Kind::RightBracket,
+                        '{' => Kind::LeftBrace,
+                        '}' => Kind::RightBrace,
+                        ',' => Kind::Comma,
+                        ':' => Kind::Colon,
+                        '.' => Kind::Dot,
+                        '=' => Kind::Assign,
+                        '!' => Kind::Not,
+                        '<' => Kind::Op(Binary::Lt),
+                        '>' => Kind::Op(Binary::Gt),
+                        '+' => Kind::Op(Binary::Add),
+                        '-' => Kind::Op(Binary::Sub),
+                        '*' => Kind::Op(Binary::Mul),
+                        '/' => Kind::Op(Binary::Div),
+                        _ => {
+                            diagnostics.push(Diagnostic::new(
+                                "E0001",
+                                Span { start, end: cursor },
+                                format!("unexpected character {ch:?}"),
+                            ));
+                            Kind::Invalid
+                        }
+                    }
+                }
+            }
+        };
+        tokens.push(Token {
+            kind,
+            span: Span { start, end: cursor },
+        });
+    }
+    tokens.push(Token {
+        kind: Kind::Eof,
+        span: Span {
+            start: cursor,
+            end: cursor,
+        },
+    });
+    (tokens, diagnostics)
+}
+
+pub fn parse(source: &str, offset: usize) -> Result<File, Vec<Diagnostic>> {
+    let (mut tokens, mut diagnostics) = lex(source);
+    for token in &mut tokens {
+        token.span.start += offset;
+        token.span.end += offset;
+    }
+    for diagnostic in &mut diagnostics {
+        diagnostic.span.start += offset;
+        diagnostic.span.end += offset;
+    }
+    Parser {
+        tokens,
+        cursor: 0,
+        depth: 0,
+        diagnostics,
+    }
+    .file()
+}
+
+struct Parser<'a> {
+    tokens: Vec<Token<'a>>,
+    cursor: usize,
+    depth: usize,
+    diagnostics: Vec<Diagnostic>,
+}
+
+type Parsed<T> = Result<T, Diagnostic>;
+
+impl<'a> Parser<'a> {
+    fn token(&self) -> Token<'a> {
+        self.tokens[self.cursor]
+    }
+
+    fn at(&self, kind: Kind<'_>) -> bool {
+        discriminant(&self.token().kind) == discriminant(&kind)
+    }
+
+    fn take(&mut self) -> Token<'a> {
+        let token = self.token();
+        if !self.at(Kind::Eof) {
+            self.cursor += 1;
+        }
+        token
+    }
+
+    fn eat(&mut self, kind: Kind<'_>) -> bool {
+        if !self.at(kind) {
+            return false;
+        }
+        self.take();
+        true
+    }
+
+    fn expect(&mut self, kind: Kind<'_>, description: &str) -> Parsed<Token<'a>> {
+        if self.at(kind) {
+            Ok(self.take())
+        } else {
+            Err(self.expected(description))
+        }
+    }
+
+    fn expected(&self, description: &str) -> Diagnostic {
+        Diagnostic::new(
+            "E0002",
+            self.token().span,
+            format!("expected {description}"),
+        )
+    }
+
+    fn name(&mut self) -> Parsed<Name> {
+        let token = self.expect(Kind::Name(""), "an identifier")?;
+        let Kind::Name(text) = token.kind else {
+            unreachable!()
+        };
+        Ok(Name {
+            text: text.into(),
+            span: token.span,
+        })
+    }
+
+    fn lines(&mut self) {
+        while self.eat(Kind::Newline) {}
+    }
+
+    fn line_end(&mut self) -> Parsed<()> {
+        if !self.at(Kind::Eof) {
+            self.expect(Kind::Newline, "a newline")?;
+            self.lines();
+        }
+        Ok(())
+    }
+
+    fn file(mut self) -> Result<File, Vec<Diagnostic>> {
+        let mut file = File {
+            root: Scope::default(),
+            modules: Vec::new(),
+            imports: Vec::new(),
+        };
+        self.declarations(&mut file.root, Some((&mut file.modules, &mut file.imports)));
+        if self.diagnostics.is_empty() {
+            Ok(file)
+        } else {
+            Err(self.diagnostics)
+        }
+    }
+
+    fn declarations(
+        &mut self,
+        scope: &mut Scope,
+        mut file: Option<(&mut Vec<Module>, &mut Vec<Import>)>,
+    ) {
+        self.lines();
+        while !(self.at(Kind::Eof) || (file.is_none() && self.at(Kind::End))) {
+            let start = self.cursor;
+            let declaration = if self.at(Kind::Module) || self.at(Kind::Import) {
+                if let Some((modules, imports)) = file.as_mut() {
+                    if self.at(Kind::Module) {
+                        self.module().map(|module| modules.push(module))
+                    } else {
+                        self.import().map(|import| imports.push(import))
+                    }
+                } else {
+                    Err(self.expected("a module member"))
+                }
+            } else if self.at(Kind::Record) {
+                self.record().map(|record| scope.records.push(record))
+            } else if self.at(Kind::Enum) {
+                self.enum_decl().map(|item| scope.enums.push(item))
+            } else if self.eat(Kind::Const) {
+                self.constant().map(|item| scope.constants.push(item))
+            } else if self.at(Kind::Export) || self.at(Kind::Function) {
+                self.function()
+                    .map(|function| scope.functions.push(function))
+            } else if file.is_none() && self.eat(Kind::Public) {
+                self.public_names().map(|names| scope.public.extend(names))
+            } else {
+                Err(self
+                    .expected("a declaration (import, module, struct, enum, const, or function)"))
+            };
+            if let Err(error) = declaration {
+                self.diagnostics.push(error);
+                if start == self.cursor {
+                    self.take();
+                }
+                while !(self.at(Kind::Eof)
+                    || self.declaration_start()
+                    || (file.is_none() && self.at(Kind::End)))
+                {
+                    self.take();
+                }
+            }
+            self.lines();
+        }
+    }
+
+    fn module(&mut self) -> Parsed<Module> {
+        self.take();
+        let name = self.name()?;
+        self.line_end()?;
+        let mut scope = Scope::default();
+        self.declarations(&mut scope, None);
+        self.expect(Kind::End, "'end' to close the module")?;
+        self.line_end()?;
+        Ok(Module { name, scope })
+    }
+
+    fn import(&mut self) -> Parsed<Import> {
+        self.take();
+        let first = self.name()?;
+        let import = if self.eat(Kind::Dot) {
+            Import {
+                package: Some(first),
+                module: self.name()?,
+            }
+        } else {
+            Import {
+                package: None,
+                module: first,
+            }
+        };
+        self.line_end()?;
+        Ok(import)
+    }
+
+    fn public_names(&mut self) -> Parsed<Vec<Name>> {
+        let mut names = vec![self.name()?];
+        while self.eat(Kind::Comma) {
+            names.push(self.name()?);
+        }
+        self.line_end()?;
+        Ok(names)
+    }
+
+    fn declaration_start(&self) -> bool {
+        [
+            Kind::Module,
+            Kind::Import,
+            Kind::Public,
+            Kind::Record,
+            Kind::Enum,
+            Kind::Const,
+            Kind::Function,
+            Kind::Export,
+        ]
+        .into_iter()
+        .any(|kind| self.at(kind))
+    }
+
+    fn record(&mut self) -> Parsed<Record> {
+        self.take();
+        let name = self.name()?;
+        self.line_end()?;
+        let mut fields = Vec::new();
+        while !self.at(Kind::End) {
+            fields.push(self.typed_name()?);
+            self.line_end()?;
+        }
+        self.take();
+        self.line_end()?;
+        Ok(Record { name, fields })
+    }
+
+    fn enum_decl(&mut self) -> Parsed<Enum> {
+        self.take();
+        let name = self.name()?;
+        self.line_end()?;
+        let mut variants = Vec::new();
+        while !self.at(Kind::End) {
+            let variant = self.name()?;
+            let fields = if self.eat(Kind::Open) {
+                self.list(Kind::Close, "')'", Self::ty)?
+            } else {
+                Vec::new()
+            };
+            variants.push((variant, fields));
+            self.line_end()?;
+        }
+        self.take();
+        self.line_end()?;
+        if variants.is_empty() {
+            return Err(Diagnostic::new(
+                "E0002",
+                name.span,
+                "an enum requires at least one variant",
+            ));
+        }
+        Ok(Enum { name, variants })
+    }
+
+    fn constant(&mut self) -> Parsed<(Name, Expr)> {
+        let name = self.name()?;
+        self.expect(Kind::Assign, "'=' after the constant name")?;
+        let value = self.expr(0)?;
+        self.line_end()?;
+        Ok((name, value))
+    }
+
+    fn typed_name(&mut self) -> Parsed<(Name, TypeRef)> {
+        let name = self.name()?;
+        self.expect(Kind::TypeSep, "'::' and a type")?;
+        Ok((name, self.ty()?))
+    }
+
+    fn ty(&mut self) -> Parsed<TypeRef> {
+        self.nested(|parser| {
+            if !parser.eat(Kind::Open) {
+                let name = parser.qualified_name()?;
+                if name.text == "List" && parser.eat(Kind::LeftBrace) {
+                    let item = parser.ty()?;
+                    parser.expect(Kind::RightBrace, "'}' after the list type")?;
+                    return Ok(TypeRef::List(Box::new(item)));
+                }
+                if name.text != "Vec" || !parser.eat(Kind::LeftBrace) {
+                    return Ok(TypeRef::Named(name));
+                }
+                let item = parser.ty()?;
+                parser.expect(Kind::Comma, "',' before the vector length")?;
+                let size = parser.expect(Kind::Number(""), "a positive fixed vector length")?;
+                let Kind::Number(text) = size.kind else {
+                    unreachable!()
+                };
+                let length = text
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|length| *length > 0)
+                    .ok_or_else(|| {
+                        Diagnostic::new(
+                            "E0004",
+                            size.span,
+                            "expected a positive fixed vector length",
+                        )
+                    })?;
+                parser.expect(Kind::RightBrace, "'}' after the vector type")?;
+                return Ok(TypeRef::Vector(Box::new(item), length));
+            }
+            let items = parser.list(Kind::Close, "')'", Self::ty)?;
+            Ok(TypeRef::Tuple(items))
+        })
+    }
+
+    fn function(&mut self) -> Parsed<Function> {
+        let exported = self.eat(Kind::Export);
+        self.expect(Kind::Function, "'function'")?;
+        let name = self.name()?;
+        self.expect(Kind::Open, "'('")?;
+        let parameters = self.list(Kind::Close, "')'", Self::typed_name)?;
+        self.expect(Kind::Arrow, "'->' and a return type")?;
+        let result = self.ty()?;
+        self.line_end()?;
+        let body = self.block();
+        self.expect(Kind::End, "'end' to close the function")?;
+        self.line_end()?;
+        Ok(Function {
+            name,
+            exported,
+            parameters,
+            result,
+            body,
+        })
+    }
+
+    fn list<T>(
+        &mut self,
+        close: Kind<'_>,
+        description: &str,
+        item: impl Fn(&mut Self) -> Parsed<T>,
+    ) -> Parsed<Vec<T>> {
+        let mut items = Vec::new();
+        self.lines();
+        while !self.eat(close) {
+            items.push(item(self)?);
+            self.lines();
+            if self.eat(close) {
+                break;
+            }
+            self.expect(Kind::Comma, &format!("',' or {description}"))?;
+            self.lines();
+        }
+        Ok(items)
+    }
+
+    fn block_end(&self) -> bool {
+        self.declaration_start()
+            || [Kind::End, Kind::Else, Kind::ElseIf, Kind::Case, Kind::Eof]
+                .into_iter()
+                .any(|kind| self.at(kind))
+    }
+
+    fn block(&mut self) -> Vec<Stmt> {
+        let mut statements = Vec::new();
+        while !self.block_end() {
+            match self.statement() {
+                Ok(statement) => statements.push(statement),
+                Err(error) => {
+                    self.diagnostics.push(error);
+                    while !self.at(Kind::Newline) && !self.block_end() {
+                        self.take();
+                    }
+                    self.lines();
+                }
+            }
+        }
+        statements
+    }
+
+    fn statement(&mut self) -> Parsed<Stmt> {
+        if self.eat(Kind::If) {
+            return self.nested(Self::if_statement);
+        }
+        if self.eat(Kind::Match) {
+            return self.nested(Self::match_statement);
+        }
+        if self.eat(Kind::For) {
+            return self.nested(Self::for_statement);
+        }
+        let statement = if self.eat(Kind::Return) {
+            Stmt::Return(self.expr(0)?)
+        } else if self.at(Kind::Name(""))
+            && matches!(
+                self.tokens.get(self.cursor + 1).map(|token| token.kind),
+                Some(Kind::Assign | Kind::Comma)
+            )
+        {
+            let mut names = vec![self.name()?];
+            while self.eat(Kind::Comma) {
+                names.push(self.name()?);
+            }
+            self.expect(Kind::Assign, "'=' after the local names")?;
+            Stmt::Assign(names, self.expr(0)?)
+        } else {
+            Stmt::Evaluate(self.expr(0)?)
+        };
+        self.line_end()?;
+        Ok(statement)
+    }
+
+    fn for_statement(&mut self) -> Parsed<Stmt> {
+        let index = self.name()?;
+        self.expect(Kind::In, "'in' after the loop variable")?;
+        let first = self.expr(0)?;
+        self.expect(Kind::Colon, "':' in an inclusive range")?;
+        let last = self.expr(0)?;
+        self.line_end()?;
+        let body = self.block();
+        self.expect(Kind::End, "'end' to close the for block")?;
+        self.line_end()?;
+        Ok(Stmt::For {
+            index,
+            first,
+            last,
+            body,
+        })
+    }
+
+    fn if_statement(&mut self) -> Parsed<Stmt> {
+        let mut branches = Vec::new();
+        loop {
+            let condition = self.expr(0)?;
+            self.line_end()?;
+            branches.push((condition, self.block()));
+            if !self.eat(Kind::ElseIf) {
+                break;
+            }
+        }
+        let otherwise = if self.eat(Kind::Else) {
+            self.line_end()?;
+            self.block()
+        } else {
+            Vec::new()
+        };
+        self.expect(Kind::End, "'end' to close the if block")?;
+        self.line_end()?;
+        Ok(Stmt::If {
+            branches,
+            otherwise,
+        })
+    }
+
+    fn match_statement(&mut self) -> Parsed<Stmt> {
+        let value = self.expr(0)?;
+        self.line_end()?;
+        let mut arms = Vec::new();
+        while self.eat(Kind::Case) {
+            let mut ty = self.name()?;
+            self.expect(Kind::Dot, "'.' in an enum variant")?;
+            let mut variant = self.name()?;
+            while self.eat(Kind::Dot) {
+                ty.append(&variant);
+                variant = self.name()?;
+            }
+            let bindings = if self.eat(Kind::Open) {
+                self.list(Kind::Close, "')'", Self::name)?
+            } else {
+                Vec::new()
+            };
+            self.line_end()?;
+            arms.push(MatchArm {
+                ty,
+                variant,
+                bindings,
+                body: self.block(),
+            });
+        }
+        self.expect(Kind::End, "'end' to close the match")?;
+        self.line_end()?;
+        Ok(Stmt::Match { value, arms })
+    }
+
+    fn qualified_name(&mut self) -> Parsed<Name> {
+        let mut name = self.name()?;
+        while self.eat(Kind::Dot) {
+            name.append(&self.name()?);
+        }
+        Ok(name)
+    }
+
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
+        if self.depth == 128 {
+            return Err(Diagnostic::new(
+                "E0003",
+                self.token().span,
+                "syntax nesting limit exceeded",
+            ));
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn expr(&mut self, min_precedence: u8) -> Parsed<Expr> {
+        self.nested(|parser| parser.expression(min_precedence))
+    }
+
+    fn expression(&mut self, min_precedence: u8) -> Parsed<Expr> {
+        let mut left = self.prefix()?;
+        loop {
+            if self.eat(Kind::Dot) {
+                let field = self.name()?;
+                let span = Span {
+                    start: left.span.start,
+                    end: field.span.end,
+                };
+                left = Expr {
+                    kind: ExprKind::Field(Box::new(left), field),
+                    span,
+                };
+                if self.eat(Kind::Open) {
+                    let name = left.path().ok_or_else(|| {
+                        Diagnostic::new("E0002", span, "expected a qualified function name")
+                    })?;
+                    left = Expr {
+                        kind: ExprKind::Call(name, self.list(Kind::Close, "')'", Self::argument)?),
+                        span: Span {
+                            start: span.start,
+                            end: self.tokens[self.cursor - 1].span.end,
+                        },
+                    };
+                }
+                continue;
+            }
+            if self.eat(Kind::LeftBracket) {
+                let index = self.expr(0)?;
+                let close = self.expect(Kind::RightBracket, "']' after the index")?;
+                let span = Span {
+                    start: left.span.start,
+                    end: close.span.end,
+                };
+                left = Expr {
+                    kind: ExprKind::Index(Box::new(left), Box::new(index)),
+                    span,
+                };
+                continue;
+            }
+            let Kind::Op(op) = self.token().kind else {
+                break;
+            };
+            let precedence = match op {
+                Binary::Or => 1,
+                Binary::And => 2,
+                Binary::Eq | Binary::Ne => 3,
+                Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge => 4,
+                Binary::Add | Binary::Sub => 5,
+                Binary::Mul | Binary::Div => 6,
+            };
+            if precedence < min_precedence {
+                break;
+            }
+            self.take();
+            self.lines();
+            let right = self.expr(precedence + 1)?;
+            let span = Span {
+                start: left.span.start,
+                end: right.span.end,
+            };
+            left = Expr {
+                kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn prefix(&mut self) -> Parsed<Expr> {
+        let token = self.token();
+        let kind = match token.kind {
+            Kind::String(raw) => {
+                self.take();
+                let mut text = String::new();
+                let mut chars = raw.chars();
+                while let Some(ch) = chars.next() {
+                    if ch != '\\' {
+                        text.push(ch);
+                        continue;
+                    }
+                    text.push(match chars.next() {
+                        Some('n') => '\n',
+                        Some('r') => '\r',
+                        Some('t') => '\t',
+                        Some('\\') => '\\',
+                        Some('"') => '"',
+                        _ => {
+                            return Err(Diagnostic::new(
+                                "E0004",
+                                token.span,
+                                "invalid string escape",
+                            ))
+                        }
+                    });
+                }
+                ExprKind::String(text)
+            }
+            Kind::Name(_) => {
+                let name = self.name()?;
+                if self.eat(Kind::Open) {
+                    ExprKind::Call(name, self.list(Kind::Close, "')'", Self::argument)?)
+                } else {
+                    ExprKind::Name(name)
+                }
+            }
+            Kind::True | Kind::False => {
+                self.take();
+                ExprKind::Bool(matches!(token.kind, Kind::True))
+            }
+            Kind::Number(text) if !text.contains(['.', 'e', 'E']) => {
+                self.take();
+                let value = text.parse::<i64>().map_err(|_| {
+                    Diagnostic::new("E0004", token.span, "I64 literal out of range")
+                })?;
+                ExprKind::I64(value)
+            }
+            Kind::Number(text) => {
+                self.take();
+                let value = text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite())
+                    .ok_or_else(|| {
+                        Diagnostic::new("E0004", token.span, "invalid finite F64 literal")
+                    })?;
+                ExprKind::F64(value)
+            }
+            Kind::Not | Kind::Op(Binary::Sub) => {
+                self.take();
+                let op = if matches!(token.kind, Kind::Not) {
+                    Unary::Not
+                } else {
+                    Unary::Neg
+                };
+                if matches!(op, Unary::Neg)
+                    && matches!(self.token().kind, Kind::Number("9223372036854775808"))
+                {
+                    self.take();
+                    ExprKind::I64(i64::MIN)
+                } else {
+                    ExprKind::Unary(op, Box::new(self.expr(7)?))
+                }
+            }
+            Kind::Open => {
+                self.take();
+                self.lines();
+                if self.eat(Kind::Close) {
+                    ExprKind::Tuple(Vec::new())
+                } else {
+                    let first = self.expr(0)?;
+                    self.lines();
+                    if let Ok(close) = self.expect(Kind::Close, "')'") {
+                        return Ok(Expr {
+                            span: Span {
+                                start: token.span.start,
+                                end: close.span.end,
+                            },
+                            ..first
+                        });
+                    }
+                    self.expect(Kind::Comma, "',' or ')'")?;
+                    let mut items = vec![first];
+                    items.extend(self.list(Kind::Close, "')'", |parser| parser.expr(0))?);
+                    ExprKind::Tuple(items)
+                }
+            }
+            Kind::LeftBracket => {
+                self.take();
+                ExprKind::Vector(self.list(Kind::RightBracket, "']'", |parser| parser.expr(0))?)
+            }
+            _ => return Err(self.expected("an expression")),
+        };
+        Ok(Expr {
+            kind,
+            span: Span {
+                start: token.span.start,
+                end: self.tokens[self.cursor - 1].span.end,
+            },
+        })
+    }
+
+    fn argument(&mut self) -> Parsed<(Option<Name>, Expr)> {
+        let label = if self.at(Kind::Name(""))
+            && matches!(
+                self.tokens.get(self.cursor + 1).map(|token| token.kind),
+                Some(Kind::Assign)
+            ) {
+            let label = self.name()?;
+            self.take();
+            Some(label)
+        } else {
+            None
+        };
+        Ok((label, self.expr(0)?))
+    }
+}

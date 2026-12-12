@@ -1,0 +1,429 @@
+use crate::host_runtime::{self, CsvTable};
+use crate::ir::{Expr, ExprKind, Host, Program, Stmt, Type};
+use crate::syntax::{Binary, Unary};
+
+#[derive(Clone, Debug)]
+pub enum Value {
+    Bool(bool),
+    I64(i64),
+    F64(f64),
+    String(String),
+    Csv(CsvTable),
+    Record(Vec<Value>),
+    Tuple(Vec<Value>),
+    Vector(Vec<Value>),
+    List(Vec<Value>),
+    Variant(usize, usize, Vec<Value>),
+}
+
+impl Value {
+    pub fn integer(&self) -> i64 {
+        let Self::I64(value) = self else {
+            unreachable!("checked I64")
+        };
+        *value
+    }
+
+    pub fn boolean(&self) -> bool {
+        let Self::Bool(value) = self else {
+            unreachable!("checked Bool")
+        };
+        *value
+    }
+
+    pub fn number(&self) -> f64 {
+        let Self::F64(value) = self else {
+            unreachable!("checked F64")
+        };
+        *value
+    }
+
+    fn text(self) -> String {
+        let Self::String(value) = self else {
+            unreachable!("checked String")
+        };
+        value
+    }
+
+    fn csv(self) -> CsvTable {
+        let Self::Csv(value) = self else {
+            unreachable!("checked CsvTable")
+        };
+        value
+    }
+}
+
+impl Program {
+    /// Validate host arguments and evaluate a checked function by index.
+    ///
+    /// # Panics
+    ///
+    /// Program traps, such as integer overflow and invalid array indices, panic.
+    pub fn evaluate(&self, function: usize, arguments: Vec<Value>) -> Result<Value, String> {
+        let signature = self
+            .functions
+            .get(function)
+            .ok_or_else(|| format!("unknown Cadlo function index {function}"))?;
+        if signature.parameters.len() != arguments.len() {
+            return Err(format!(
+                "'{}' expects {} arguments, got {}",
+                signature.name,
+                signature.parameters.len(),
+                arguments.len()
+            ));
+        }
+        for (index, (arg, ty)) in arguments.iter().zip(&signature.parameters).enumerate() {
+            if !self.value_matches(arg, ty) {
+                return Err(format!(
+                    "argument {} to '{}' must match {}",
+                    index + 1,
+                    signature.name,
+                    self.type_name(ty)
+                ));
+            }
+        }
+        Ok(self.evaluate_checked(function, arguments))
+    }
+
+    fn value_matches(&self, value: &Value, ty: &Type) -> bool {
+        match (value, ty) {
+            (Value::Bool(_), Type::Bool)
+            | (Value::I64(_), Type::I64)
+            | (Value::F64(_), Type::F64)
+            | (Value::String(_), Type::String)
+            | (Value::Csv(_), Type::CsvTable) => true,
+            (Value::List(items), Type::List(item)) => {
+                items.iter().all(|value| self.value_matches(value, item))
+            }
+            (Value::Vector(items), Type::Vector(item, size)) => {
+                items.len() == *size && items.iter().all(|value| self.value_matches(value, item))
+            }
+            (Value::Record(items), Type::Record(record)) => {
+                self.values_match(items, self.records[*record].fields.iter().map(|(_, ty)| ty))
+            }
+            (Value::Tuple(items), Type::Tuple(types)) => self.values_match(items, types.iter()),
+            (Value::Variant(id, slot, items), Type::Enum(expected)) => {
+                id == expected
+                    && self.enums[*expected]
+                        .payloads
+                        .get(*slot)
+                        .is_some_and(|types| self.values_match(items, types.iter()))
+            }
+            _ => false,
+        }
+    }
+
+    fn values_match<'a>(
+        &self,
+        values: &[Value],
+        types: impl ExactSizeIterator<Item = &'a Type>,
+    ) -> bool {
+        values.len() == types.len()
+            && values
+                .iter()
+                .zip(types)
+                .all(|(value, ty)| self.value_matches(value, ty))
+    }
+
+    fn evaluate_checked(&self, function: usize, arguments: Vec<Value>) -> Value {
+        let function = &self.functions[function];
+        let mut locals: Vec<_> = arguments.into_iter().map(Some).collect();
+        locals.resize(function.locals.len(), None);
+        self.evaluate_block(&function.body, &mut locals)
+            .expect("checked return")
+    }
+
+    fn evaluate_block(&self, statements: &[Stmt], locals: &mut [Option<Value>]) -> Option<Value> {
+        for statement in statements {
+            match statement {
+                Stmt::Assign(slot, value) => {
+                    locals[*slot] = Some(self.evaluate_expr(value, locals))
+                }
+                Stmt::Unpack(slots, value) => {
+                    let Value::Tuple(items) = self.evaluate_expr(value, locals) else {
+                        unreachable!("checked tuple assignment");
+                    };
+                    for (&slot, item) in slots.iter().zip(items) {
+                        locals[slot] = Some(item);
+                    }
+                }
+                Stmt::Evaluate(value) => {
+                    self.evaluate_expr(value, locals);
+                }
+                Stmt::For {
+                    index,
+                    first,
+                    last,
+                    body,
+                } => {
+                    let first = self.evaluate_expr(first, locals).integer();
+                    let last = self.evaluate_expr(last, locals).integer();
+                    for value in first..=last {
+                        locals[*index] = Some(Value::I64(value));
+                        if let Some(value) = self.evaluate_block(body, locals) {
+                            return Some(value);
+                        }
+                    }
+                }
+                Stmt::Return(value) => return Some(self.evaluate_expr(value, locals)),
+                Stmt::If {
+                    branches,
+                    otherwise,
+                } => {
+                    let body = branches
+                        .iter()
+                        .find(|(condition, _)| self.evaluate_expr(condition, locals).boolean())
+                        .map_or(otherwise, |(_, body)| body);
+                    if let Some(value) = self.evaluate_block(body, locals) {
+                        return Some(value);
+                    }
+                }
+                Stmt::Match { value, arms } => {
+                    let Value::Variant(_, variant, payload) = self.evaluate_expr(value, locals)
+                    else {
+                        unreachable!("checked enum");
+                    };
+                    let arm = arms
+                        .iter()
+                        .find(|arm| arm.variant == variant)
+                        .expect("exhaustive match");
+                    for (&slot, item) in arm.bindings.iter().zip(payload) {
+                        locals[slot] = Some(item);
+                    }
+                    if let Some(value) = self.evaluate_block(&arm.body, locals) {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn evaluate_expr(&self, expr: &Expr, locals: &[Option<Value>]) -> Value {
+        match &expr.kind {
+            ExprKind::Local(slot) => locals[*slot]
+                .as_ref()
+                .expect("checked initialization")
+                .clone(),
+            ExprKind::Bool(value) => Value::Bool(*value),
+            ExprKind::I64(value) => Value::I64(*value),
+            ExprKind::F64(value) => Value::F64(*value),
+            ExprKind::String(value) => Value::String(value.clone()),
+            ExprKind::Tuple(items) => Value::Tuple(
+                items
+                    .iter()
+                    .map(|item| self.evaluate_expr(item, locals))
+                    .collect(),
+            ),
+            ExprKind::Vector(items) => Value::Vector(
+                items
+                    .iter()
+                    .map(|item| self.evaluate_expr(item, locals))
+                    .collect(),
+            ),
+            ExprKind::Index(base, index) => {
+                let (Value::Vector(items) | Value::List(items)) = self.evaluate_expr(base, locals)
+                else {
+                    unreachable!("checked collection");
+                };
+                let index = vector_index(self.evaluate_expr(index, locals).integer());
+                items
+                    .into_iter()
+                    .nth(index)
+                    .expect("Cadlo vector index out of bounds")
+            }
+            ExprKind::SetIndex(base, item, index) => {
+                let Value::Vector(mut items) = self.evaluate_expr(base, locals) else {
+                    unreachable!("checked vector");
+                };
+                let item = self.evaluate_expr(item, locals);
+                let index = vector_index(self.evaluate_expr(index, locals).integer());
+                *items
+                    .get_mut(index)
+                    .expect("Cadlo vector index out of bounds") = item;
+                Value::Vector(items)
+            }
+            ExprKind::Record(_, fields) => {
+                let mut values = vec![Value::Bool(false); fields.len()];
+                self.update_values(&mut values, fields, locals);
+                Value::Record(values)
+            }
+            ExprKind::Update(base, fields) => {
+                let Value::Record(mut values) = self.evaluate_expr(base, locals) else {
+                    unreachable!("checked record");
+                };
+                self.update_values(&mut values, fields, locals);
+                Value::Record(values)
+            }
+            ExprKind::Variant(id, slot, payload) => Value::Variant(
+                *id,
+                *slot,
+                payload
+                    .iter()
+                    .map(|value| self.evaluate_expr(value, locals))
+                    .collect(),
+            ),
+            ExprKind::Field(base, index) => {
+                let Value::Record(fields) = self.evaluate_expr(base, locals) else {
+                    unreachable!("checked record")
+                };
+                fields.into_iter().nth(*index).expect("checked field")
+            }
+            ExprKind::Call(function, arguments) => self.evaluate_checked(
+                *function,
+                arguments
+                    .iter()
+                    .map(|argument| self.evaluate_expr(argument, locals))
+                    .collect(),
+            ),
+            ExprKind::Math(operation, value) => {
+                Value::F64(operation.apply(self.evaluate_expr(value, locals).number()))
+            }
+            ExprKind::ToF64(value) => {
+                Value::F64(self.evaluate_expr(value, locals).integer() as f64)
+            }
+            ExprKind::Length(value) => {
+                let (Value::Vector(items) | Value::List(items)) = self.evaluate_expr(value, locals)
+                else {
+                    unreachable!("checked collection");
+                };
+                Value::I64(items.len() as i64)
+            }
+            ExprKind::Host(operation, values) => evaluate_host(
+                *operation,
+                values.iter().map(|value| self.evaluate_expr(value, locals)),
+            ),
+            ExprKind::Unary(op, value) => {
+                let value = self.evaluate_expr(value, locals);
+                match op {
+                    Unary::Not => Value::Bool(!value.boolean()),
+                    Unary::Neg if matches!(value, Value::I64(_)) => {
+                        Value::I64(value.integer().checked_neg().expect("Cadlo I64 overflow"))
+                    }
+                    Unary::Neg => Value::F64(-value.number()),
+                }
+            }
+            ExprKind::Binary(op, left, right) => {
+                let left = self.evaluate_expr(left, locals);
+                match op {
+                    Binary::And => {
+                        Value::Bool(left.boolean() && self.evaluate_expr(right, locals).boolean())
+                    }
+                    Binary::Or => {
+                        Value::Bool(left.boolean() || self.evaluate_expr(right, locals).boolean())
+                    }
+                    op => binary(*op, left, self.evaluate_expr(right, locals)),
+                }
+            }
+        }
+    }
+    fn update_values(
+        &self,
+        values: &mut [Value],
+        fields: &[(usize, Expr)],
+        locals: &[Option<Value>],
+    ) {
+        for (index, field) in fields {
+            values[*index] = self.evaluate_expr(field, locals);
+        }
+    }
+}
+
+fn vector_index(index: i64) -> usize {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| index.checked_sub(1))
+        .expect("Cadlo vector index out of bounds")
+}
+
+fn binary(op: Binary, left: Value, right: Value) -> Value {
+    if let (Value::Variant(left_id, left, _), Value::Variant(right_id, right, _)) = (&left, &right)
+    {
+        let equal = (left_id, left) == (right_id, right);
+        return match op {
+            Binary::Eq => Value::Bool(equal),
+            Binary::Ne => Value::Bool(!equal),
+            _ => unreachable!("checked enum comparison"),
+        };
+    }
+    if let (Value::String(left), Value::String(right)) = (&left, &right) {
+        return match op {
+            Binary::Eq => Value::Bool(left == right),
+            Binary::Ne => Value::Bool(left != right),
+            _ => unreachable!("checked string comparison"),
+        };
+    }
+    if let (Value::I64(left), Value::I64(right)) = (&left, &right) {
+        return match op {
+            Binary::Eq => Value::Bool(left == right),
+            Binary::Ne => Value::Bool(left != right),
+            Binary::Lt => Value::Bool(left < right),
+            Binary::Le => Value::Bool(left <= right),
+            Binary::Gt => Value::Bool(left > right),
+            Binary::Ge => Value::Bool(left >= right),
+            Binary::Add => Value::I64(left.checked_add(*right).expect("Cadlo I64 overflow")),
+            Binary::Sub => Value::I64(left.checked_sub(*right).expect("Cadlo I64 overflow")),
+            Binary::Mul => Value::I64(left.checked_mul(*right).expect("Cadlo I64 overflow")),
+            _ => unreachable!("checked I64 operation"),
+        };
+    }
+    if let (Value::Bool(left), Value::Bool(right)) = (&left, &right) {
+        return match op {
+            Binary::Eq => Value::Bool(left == right),
+            Binary::Ne => Value::Bool(left != right),
+            _ => unreachable!("checked Boolean comparison"),
+        };
+    }
+    let (left, right) = (left.number(), right.number());
+    match op {
+        Binary::Eq => Value::Bool(left == right),
+        Binary::Ne => Value::Bool(left != right),
+        Binary::Lt => Value::Bool(left < right),
+        Binary::Le => Value::Bool(left <= right),
+        Binary::Gt => Value::Bool(left > right),
+        Binary::Ge => Value::Bool(left >= right),
+        Binary::Add => Value::F64(left + right),
+        Binary::Sub => Value::F64(left - right),
+        Binary::Mul => Value::F64(left * right),
+        Binary::Div => Value::F64(left / right),
+        Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
+    }
+}
+
+fn evaluate_host(operation: Host, mut arguments: impl Iterator<Item = Value>) -> Value {
+    let mut argument = || arguments.next().expect("checked host argument");
+    match operation {
+        Host::ReadCsv => {
+            let (ok, table, row, message) = host_runtime::read_csv(argument().text());
+            Value::Tuple(vec![
+                Value::Bool(ok),
+                Value::Csv(table),
+                Value::I64(row),
+                Value::String(message),
+            ])
+        }
+        Host::CsvRows => Value::I64(host_runtime::csv_rows(argument().csv())),
+        Host::CsvColumn => Value::I64(host_runtime::csv_column(
+            argument().csv(),
+            argument().text(),
+        )),
+        Host::CsvField => Value::String(host_runtime::csv_field(
+            argument().csv(),
+            argument().integer(),
+            argument().integer(),
+        )),
+        Host::CsvLine => Value::I64(host_runtime::csv_line(
+            argument().csv(),
+            argument().integer(),
+        )),
+        Host::ParseNumber => {
+            let (ok, value) = host_runtime::parse_number(argument().text());
+            Value::Tuple(vec![Value::Bool(ok), Value::F64(value)])
+        }
+        Host::FormatNumber => Value::String(host_runtime::format_number(argument().number())),
+        Host::FormatInteger => Value::String(host_runtime::format_integer(argument().integer())),
+        Host::Concat => Value::String(host_runtime::concat(argument().text(), argument().text())),
+        Host::PrintLine => Value::Bool(host_runtime::print_line(argument().text())),
+        Host::ErrorLine => Value::Bool(host_runtime::error_line(argument().text())),
+    }
+}

@@ -1,0 +1,68 @@
+import std.Math
+
+module Control
+    public PI, PID, PIDState, saturate, pi_clamp, pi_back_calculate, low_pass, rate_limit, pid
+
+    struct PI
+        kp::F64
+        ki::F64
+        dt::F64
+        lower::F64
+        upper::F64
+    end
+
+    struct PID
+        pi::PI
+        kd::F64
+        derivative_tau::F64
+    end
+
+    struct PIDState
+        integral::F64
+        previous_error::F64
+        derivative::F64
+    end
+
+    function saturate(value::F64, lower::F64, upper::F64) -> F64
+        return Math.clamp(value, lower, upper)
+    end
+
+    # The applied output always uses the integral that is kept, so the returned
+    # state and output agree when integration is held.
+    function clamp_integral(integral::F64, increment::F64, base::F64, lower::F64, upper::F64) -> (F64, F64)
+        candidate = integral + increment
+        requested = base + candidate
+        if (increment > 0.0 && requested > upper) || (increment < 0.0 && requested < lower)
+            return (integral, saturate(base + integral, lower, upper))
+        end
+        return (candidate, saturate(requested, lower, upper))
+    end
+
+    function pi_clamp(config::PI, integral::F64, error::F64) -> (F64, F64)
+        return clamp_integral(integral, config.ki * config.dt * error, config.kp * error, config.lower, config.upper)
+    end
+
+    function pi_back_calculate(config::PI, integral::F64, error::F64, tracking_gain::F64) -> (F64, F64)
+        candidate = integral + config.ki * config.dt * error
+        requested = config.kp * error + candidate
+        output = saturate(requested, config.lower, config.upper)
+        return (candidate + tracking_gain * config.dt * (output - requested), output)
+    end
+
+    function low_pass(previous::F64, input::F64, dt::F64, tau::F64) -> F64
+        return previous + dt / (tau + dt) * (input - previous)
+    end
+
+    function rate_limit(previous::F64, requested::F64, dt::F64, rise::F64, fall::F64) -> F64
+        return saturate(requested, previous - fall * dt, previous + rise * dt)
+    end
+
+    function pid(config::PID, previous::PIDState, error::F64) -> (PIDState, F64)
+        pi = config.pi
+        slope = (error - previous.previous_error) / pi.dt
+        derivative = low_pass(previous.derivative, slope, pi.dt, config.derivative_tau)
+        base = pi.kp * error + config.kd * derivative
+        integral, output = clamp_integral(previous.integral, pi.ki * pi.dt * error, base, pi.lower, pi.upper)
+        return (PIDState(integral, error, derivative), output)
+    end
+end

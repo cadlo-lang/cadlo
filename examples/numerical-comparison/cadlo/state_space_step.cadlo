@@ -1,0 +1,9 @@
+function state_space_step(A, b, x, u)
+    return A * x + b * u
+end
+
+A = [1.0 0.1; 0.0 1.0]
+b = [0.005, 0.1]
+x = [1.0, 0.5]
+next = state_space_step(A, b, x, 2.0)
+# Expected column vector: [1.06, 0.70]

@@ -1,0 +1,32 @@
+{
+  "name": "cadlo",
+  "displayName": "Cadlo",
+  "description": "Syntax highlighting for the Cadlo language.",
+  "version": "0.1.0",
+  "publisher": "Elan8",
+  "license": "MIT",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cadlo-lang/cadlo.git",
+    "directory": "editors/vscode"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "cadlo",
+        "aliases": ["Cadlo"],
+        "extensions": [".cadlo"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "cadlo",
+        "scopeName": "source.cadlo",
+        "path": "./syntaxes/cadlo.tmLanguage.json"
+      }
+    ]
+  }
+}

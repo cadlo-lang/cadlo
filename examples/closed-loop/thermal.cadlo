@@ -1,0 +1,63 @@
+import ThermalController
+import Trace
+import std.Test
+
+const TICKS = 60
+const SETPOINT = 30.0
+const TOLERANCE = 1e-10
+
+struct LoopState
+    controller::ThermalController.State
+    temperature_c::F64
+end
+
+function init_loop() -> LoopState
+    return LoopState(ThermalController.init(), 20.0)
+end
+
+# A one-second difference equation with a 20 C ambient temperature.
+function plant_step(temperature_c::F64, heater::F64) -> F64
+    return temperature_c + 0.1 * (20.0 - temperature_c) + 2.0 * heater
+end
+
+function tick(state::LoopState) -> (LoopState, F64)
+    input = ThermalController.Input(state.temperature_c, SETPOINT)
+    controller, heater = ThermalController.step(state.controller, input)
+    return (LoopState(controller, plant_step(state.temperature_c, heater)), heater)
+end
+
+function main(args::List{String}) -> I64
+    if !Trace.header("temperature_c", "heater")
+        return 1
+    end
+    state = init_loop()
+    for i in 1:TICKS
+        next, heater = tick(state)
+        if !Trace.row(i - 1, state.temperature_c, heater, next.temperature_c)
+            return 1
+        end
+        state = next
+    end
+    return 0
+end
+
+function test() -> Test.Result
+    # First three expected samples follow from the controller and plant equations.
+    expected_temperature = [22.0, 23.72, 25.1064]
+    expected_heater = [1.0, 0.96, 0.8792]
+    state = init_loop()
+    for i in 1:TICKS
+        state, heater = tick(state)
+        if i <= 3
+            if !Test.near(heater, expected_heater[i], TOLERANCE)
+                return Test.expect_f64(i - 1, "heater", heater, expected_heater[i], TOLERANCE)
+            elseif !Test.near(state.temperature_c, expected_temperature[i], TOLERANCE)
+                return Test.expect_f64(i - 1, "temperature_c", state.temperature_c, expected_temperature[i], TOLERANCE)
+            end
+        end
+        if state.temperature_c > SETPOINT + 0.1
+            return Test.expect_f64(i - 1, "temperature_c overshoot", state.temperature_c, SETPOINT, 0.1)
+        end
+    end
+    return Test.expect_f64(TICKS - 1, "final temperature_c", state.temperature_c, SETPOINT, 0.01)
+end

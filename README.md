@@ -1,0 +1,102 @@
+# Cadlo
+
+Cadlo is an open-source language for the control logic of embedded systems. Write controllers and signal processing as readable, typed code, test them on your PC against a plant model, and generate source code for your firmware. It is model-based design without Simulink, kept in Git.
+
+The name comes from **cad**ence and **lo**op, the two things every sampled controller is made of.
+
+```text
+import std.Control
+
+module ThermalController
+    public State, Input, init, step
+
+    struct State
+        integral::F64
+    end
+
+    struct Input
+        temperature_c::F64
+        setpoint_c::F64
+    end
+
+    function init() -> State
+        return State(0.0)
+    end
+
+    function step(previous::State, input::Input) -> (State, F64)
+        config = Control.PI(0.12, 0.02, 1.0, 0.0, 1.0)
+        integral, heater = Control.pi_clamp(config, previous.integral, input.setpoint_c - input.temperature_c)
+        return (State(integral), heater)
+    end
+end
+```
+
+Cadlo covers the algorithm and logic layer of firmware, starting with mechatronic control: PI and PID loops, filters and the mode logic around them. Drivers, interrupts and task scheduling stay in your firmware, which calls the generated `init` and `step` functions at its own rate.
+
+## Status
+
+Cadlo 0.1 is an early release. It runs on Linux x64 and Windows x64 and includes:
+
+- A type checker for the [controller subset](docs/controller-subset.md): fixed-size data, no allocation, no unbounded loops, and one periodic `init`/`step` contract.
+- An interpreter for fast iteration, and generated Rust from the same typed program.
+- `cadlo test` for tests written in Cadlo, run in the interpreter or as generated Rust, with identical verdicts.
+- `std.Control`, with saturation, PI with anti-windup, PID with a derivative filter, low-pass filtering and rate limiting.
+- Closed-loop examples against discrete-time thermal and DC-motor plants written in Cadlo.
+- Syntax highlighting for VS Code in [`editors/vscode`](editors/vscode).
+
+A C backend, embedded-compatible maths and code generation into real firmware are next. See the [roadmap](docs/roadmap.md). The language and its standard library can still change between 0.x releases.
+
+## Install
+
+Download the archive for your platform from the [releases page](https://github.com/cadlo-lang/cadlo/releases) and check it against its `.sha256` file. Each archive contains the `cadlo` executable, the closed-loop examples and the getting-started guide. Running generated Rust (`cadlo test --native`, `cadlo build`) also needs [Rust and Cargo](https://rustup.rs).
+
+The [getting-started guide](docs/getting-started.md) takes about 15 minutes: write a PI controller, test it against a thermal plant and generate Rust.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `cadlo check FILE` | Type-check a program and its imports. Add `--controller` to check the controller subset. |
+| `cadlo test FILE` | Run the file's `test()` in the interpreter. Add `--native` to run it as generated Rust. |
+| `cadlo run FILE` | Interpret a program's `main`. |
+| `cadlo emit-rust FILE --output FILE.rs` | Generate a Rust library with the controller's `init` and `step`. |
+| `cadlo build FILE --output EXE` | Build a native executable from a program through Cargo. |
+| `cadlo plot TRACE.csv` | Plot a CSV trace as HTML or SVG. |
+
+Run `cadlo --help` for every option.
+
+## Build from source
+
+```text
+cargo build --release --locked
+cargo test --locked
+```
+
+The [thermal example](examples/thermal/README.md) also compares Cadlo against a Julia reference. The [BLDC example](examples/bldc/README.md) runs a field-oriented current loop through the interpreter, generated Rust and Julia.
+
+## Where Cadlo fits
+
+Cadlo is useful on its own: unit tests and closed-loop tests against plants written in Cadlo. For physical plant models, firmware running on emulated microcontrollers, and verification against SysML v2 requirements, use [Run42](https://www.elan8.com/products/run42), which runs Cadlo controllers. See the [scope](docs/roadmap.md#scope-developer-tests-in-cadlo-system-verification-in-run42).
+
+## Design documents
+
+These documents describe the language and its direction. Most of them go beyond what 0.1 implements.
+
+- [Language design](docs/language.md): contracts, numerics, state machines, decision tables and testing.
+- [Controller subset v1](docs/controller-subset.md): the periodic controller contract that 0.1 checks.
+- [Standard library](docs/standard-library.md) and [packages](docs/packages.md).
+- [Compiler and execution](docs/compiler.md) and [startup and library reuse](docs/startup.md).
+- [Editor tooling](docs/editor-tooling.md), [plotting](docs/plotting.md) and [tracing](docs/tracing.md).
+- [Targets and hardware acceleration](docs/targets.md).
+- [AI guardrails](docs/ai-guardrails.md).
+- [Pilot proposal](docs/pilot.md): Hall-sensored motor control on a PC.
+- [Numerical comparison](examples/numerical-comparison/README.md) with Julia and MATLAB.
+- [Naming](docs/naming.md).
+
+## Contributing
+
+Cadlo is early, and feedback on the language is the most useful contribution right now. Open an issue for bugs, questions and ideas. For larger changes, start with an issue so the design can be discussed first.
+
+## License
+
+[MIT](LICENSE). Cadlo is developed by [Elan8](https://www.elan8.com).

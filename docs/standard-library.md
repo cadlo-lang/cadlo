@@ -1,0 +1,43 @@
+# Standard library
+
+Write the portable standard library in Cadlo. It should ship the pieces needed to replay, test, and deploy a controller and serve as readable examples of how to write real Cadlo programs. Specify behavior, effects, failure cases, and supported targets at each public interface.
+
+The first bundled module is [`std.Math`](../stdlib/Math.cadlo). Import it with `import std.Math` and call `Math.clamp(value, lower, upper)` with three `F64` values and ordered bounds. The BLDC speed controller uses it for the current reference. The CLI embeds the Cadlo source and checks each imported file once per invocation. A replay worker reuses the checked program for every sample. Reusing checked code across separate CLI invocations remains planned.
+
+Hosted applications can import [`std.Csv`](../stdlib/Csv.cadlo), [`std.Text`](../stdlib/Text.cadlo), and [`std.Io`](../stdlib/Io.cadlo). `Csv.read` performs blocking I/O and loads an immutable table into memory. `Csv.Read.Error` carries a file line when one is available. String values are owned UTF-8, and concatenation and formatting may allocate. `Io.println` and `Io.errorln` write to the corresponding host stream and report success separately from the application's exit status.
+
+## Implementation boundary
+
+| Layer | Responsibility |
+| --- | --- |
+| Cadlo source | Portable library APIs and algorithms such as ranges, clamps, filters, PI controllers, transforms, and tests. Add straightforward Cadlo implementations of operations such as dot products and matrix multiplication once the language supports their array types. |
+| Compiler and runtime primitives | Define the semantics of scalar operations, bounds checks, and conversions. Provide a small set of Rust-backed numerical primitives, starting with trigonometry and square root for the motor pilot. Give each primitive a typed interface with declared effects and target support. |
+| Platform and optimized backends | Use Rust adapters for OS clocks, files, vendor libraries, and device access. Add optimized kernels behind Cadlo APIs when benchmarks justify them and tests verify their numerical and memory contracts. |
+
+Bootstrap with the Rust toolchain implementation and a minimal primitive interface. Parse and type-check the standard library with the same compiler as application code. The evaluator runs its Cadlo implementation using precompiled primitives where needed. Native builds emit Rust for the same library source and use the matching target primitives. Run shared API tests in both modes and compare against independent expected results. Include the motor pilot's angle wrapping and fault thresholds in that coverage.
+
+## Library scope
+
+| Area | First application-ready scope |
+| --- | --- |
+| `core` | Numeric types and conversions, fixed arrays, ranges, iterators, ordering, `Option`, `Result`, and assertions |
+| `math` and `linalg` | Elementary functions, clamp, dot products, reductions, dense fixed and dynamic arrays, matrix products, and a linear solve with documented failure behavior |
+| `time`, `signal`, and `control` | Integer ticks and durations, periodic sampling, sample-and-hold, bounded buffers, discrete filters, PI/PID with explicit saturation and anti-windup, and state-space stepping |
+| `sim` and `test` | Virtual clock, seeded random sources, trace fixtures, exact and tolerance comparisons, and deterministic replay |
+| `io`, `data`, and `log` | Host-side streams and paths, CSV traces, versioned JSON configuration, and structured diagnostics |
+
+Make clock, I/O, randomness, and logging capabilities explicit at the boundary. The allocation-free subset covers fixed-size numerical operations and bounded controller state. Keep this subset usable with Rust's `core`. Put heap-backed collections behind a runtime with allocator support. Host tools provide file I/O, visualization, and offline analysis. Publish which functions allocate or can block, and offer preallocated buffer variants where useful. [Target strategy](targets.md)
+
+Keep the portable implementation as a reference when adding an optimized backend. Apply the same documented numeric behavior and error contract to each implementation. Compare candidate numeric dependencies for licensing, target support, allocation, reproducible builds, and numerical behavior.
+
+Bundle a small [trace plotting tool](plotting.md) with the desktop distribution. Distribute advanced plotting, industrial adapters, additional solvers, and device integration as independent packages. Use an explicit Rust interface for early integrations. Keep foreign effects and capabilities visible to deployment checks.
+
+Ship the standard library source with the toolchain and record its version as part of the toolchain identity. Use the [package manager](packages.md) for libraries that can evolve independently, including libraries backed by Rust. Start the pilot's motor-specific Hall estimator in the application and use generic control routines from the library as they become available.
+
+## Control blocks
+
+`std.Control` provides scalar building blocks with explicit state. For a PI step, supply `Control.PI(kp, ki, dt, lower, upper)`, the previous integral contribution and the current error. Both PI variants return the next integral followed by the applied output. Conditional integration holds the integral when the proposed output clips and the increment would drive it farther into saturation; the applied output then uses the held integral. Back-calculation adds `tracking_gain * dt * (applied - requested)` to the candidate integral.
+
+`low_pass` uses the backward-Euler coefficient `dt / (tau + dt)`. `rate_limit` limits the rise and fall independently per unit of time. `pid` applies the low-pass filter to the difference of successive errors, then adds the weighted derivative to the P and I terms. Its state records the integral, previous error and filtered derivative.
+
+Use positive `dt`, nonnegative filter time constants, nonnegative rise and fall rates, and ordered output limits. The [reference test](../examples/control/blocks.test.cadlo) checks analytic trace samples with an absolute tolerance of 1e-12 in both backends.

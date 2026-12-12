@@ -1,0 +1,134 @@
+import std.Csv
+import std.Io
+import std.Text
+
+struct Metrics
+    samples::I64
+    scale::F64
+    scaled_squares::F64
+    peak_speed::F64
+end
+
+enum Analysis
+    Summary(Metrics)
+    MissingColumn(String)
+    InvalidNumber(I64, String)
+    Empty
+end
+
+const USAGE = "usage: trace-summary <trace.csv> [current-column speed-column]"
+
+function absolute(value::F64) -> F64
+    if value < 0.0
+        return -value
+    end
+    return value
+end
+
+function observe(previous::Metrics, current::F64, speed::F64) -> Metrics
+    magnitude = absolute(current)
+    scale = previous.scale
+    squares = previous.scaled_squares
+    if magnitude > scale
+        # Scale the sum so even very large finite currents can be squared.
+        ratio = scale / magnitude
+        squares = squares * ratio * ratio + 1.0
+        scale = magnitude
+    elseif scale > 0.0
+        ratio = magnitude / scale
+        squares = squares + ratio * ratio
+    end
+    peak = previous.peak_speed
+    speed = absolute(speed)
+    if speed > peak
+        peak = speed
+    end
+    return Metrics(samples = previous.samples + 1, scale = scale,
+                   scaled_squares = squares, peak_speed = peak)
+end
+
+function analyze(table::CsvTable, current_column::String, speed_column::String) -> Analysis
+    current_index = Csv.column(table, current_column)
+    if current_index == 0
+        return Analysis.MissingColumn(current_column)
+    end
+    speed_index = Csv.column(table, speed_column)
+    if speed_index == 0
+        return Analysis.MissingColumn(speed_column)
+    end
+    rows = Csv.rows(table)
+    if rows == 0
+        return Analysis.Empty
+    end
+    stats = Metrics(samples = 0, scale = 0.0, scaled_squares = 0.0, peak_speed = 0.0)
+    for row in 1:rows
+        match Text.parse_f64(Csv.field(table, row, current_index))
+        case Text.Number.Value(value)
+            current = value
+        case Text.Number.Invalid
+            return Analysis.InvalidNumber(Csv.line(table, row), current_column)
+        end
+        match Text.parse_f64(Csv.field(table, row, speed_index))
+        case Text.Number.Value(value)
+            speed = value
+        case Text.Number.Invalid
+            return Analysis.InvalidNumber(Csv.line(table, row), speed_column)
+        end
+        stats = observe(stats, current, speed)
+    end
+    return Analysis.Summary(stats)
+end
+
+function report_error(row::I64, message::String) -> I64
+    if row > 0
+        position = Text.concat("error: row ", Text.format_i64(row))
+        Io.errorln(Text.concat(Text.concat(position, ": "), message))
+    else
+        Io.errorln(Text.concat("error: ", message))
+    end
+    return 1
+end
+
+function report(result::Analysis) -> I64
+    match result
+    case Analysis.Summary(stats)
+        rms = stats.scale * sqrt(stats.scaled_squares / F64(stats.samples))
+        if Io.println(Text.concat("samples: ", Text.format_i64(stats.samples))) &&
+           Io.println(Text.concat("rms_current_a: ", Text.format_f64(rms))) &&
+           Io.println(Text.concat("peak_speed_rpm: ", Text.format_f64(stats.peak_speed)))
+            return 0
+        end
+        return 1
+    case Analysis.MissingColumn(name)
+        return report_error(1, Text.concat("missing column ", name))
+    case Analysis.InvalidNumber(row, column)
+        return report_error(row, Text.concat("expected a finite number in column ", column))
+    case Analysis.Empty
+        return report_error(0, "CSV contains no samples")
+    end
+end
+
+function main(args::List{String}) -> I64
+    count = length(args)
+    if count == 1 && args[1] == "--help"
+        Io.println(USAGE)
+        return 0
+    end
+    if count != 1 && count != 3
+        Io.errorln(USAGE)
+        return 2
+    end
+
+    current_column = "plant_q"
+    speed_column = "true_rpm"
+    if count == 3
+        current_column = args[2]
+        speed_column = args[3]
+    end
+    match Csv.read(args[1])
+    case Csv.Read.Data(table)
+        return report(analyze(table, current_column, speed_column))
+    case Csv.Read.Error(row, message)
+        return report_error(row, message)
+    end
+end

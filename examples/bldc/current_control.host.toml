@@ -1,0 +1,5 @@
+[entrypoints]
+current_step = "current_step"
+hall_step = "hall_step"
+drive_init = "drive_init"
+drive_step = "drive_step"

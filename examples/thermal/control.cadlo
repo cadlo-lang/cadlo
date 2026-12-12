@@ -1,0 +1,25 @@
+record State
+    heating::Bool
+end
+
+record Input
+    temperature_c::F64
+    sensor_ok::Bool
+end
+
+export function init() -> State
+    return State(false)
+end
+
+export function step(previous::State, input::Input) -> (State, Bool)
+    if !input.sensor_ok
+        heating = false
+    elseif input.temperature_c <= 19.0
+        heating = true
+    elseif input.temperature_c >= 21.0
+        heating = false
+    else
+        heating = previous.heating
+    end
+    return (State(heating), heating)
+end

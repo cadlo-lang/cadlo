@@ -1,0 +1,19 @@
+function pi_step(integral, error, dt, kp, ki, limit)
+    proportional = kp * error
+    candidate = integral + ki * dt * error
+    proposed = proportional + candidate
+
+    pushes_high = proposed > limit && error > 0.0
+    pushes_low = proposed < -limit && error < 0.0
+    if pushes_high || pushes_low
+        candidate = integral
+    end
+
+    output = clamp(proportional + candidate, -limit, limit)
+    return candidate, output
+end
+
+# Results are (next integral, output).
+nominal = pi_step(0.0, 0.5, 0.01, 2.0, 8.0, 2.0)   # (0.04, 1.04)
+held = pi_step(0.25, 1.0, 0.1, 2.0, 8.0, 1.0)      # (0.25, 1.00)
+unwind = pi_step(2.0, -0.25, 0.1, 2.0, 8.0, 1.0)    # (1.80, 1.00)

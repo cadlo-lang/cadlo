@@ -1,0 +1,27 @@
+[package]
+name = "cadlo"
+version = "0.1.0"
+edition = "2021"
+description = "An open-source language for the control logic of embedded systems"
+license = "MIT"
+repository = "https://github.com/cadlo-lang/cadlo"
+homepage = "https://cadlo-lang.org"
+readme = "README.md"
+publish = false
+
+[dependencies]
+csv = "1.4.0"
+serde_json = "1.0"
+tempfile = "3.27"
+toml = { version = "0.8.23", default-features = false, features = ["parse"] }
+
+[dev-dependencies]
+cadlo-thermal-reference = { path = "examples/thermal" }
+
+[[bin]]
+name = "cadlo"
+path = "src/main.rs"
+
+[[test]]
+name = "thermal_trace"
+path = "examples/thermal/trace_test.rs"

@@ -1,0 +1,9 @@
+case,integral_d,integral_q,i_a,i_b,angle_rad,target_d,target_q,voltage_limit,i_d,i_q,next_integral_d,next_integral_q,v_alpha,v_beta,saturated
+zero,0,0,0,0,0,0,0,10,0,0,0,0,0,0,false
+d_axis_at_zero,0,0,1,-0.5,0,0,0,10,1,0,-0.08,0,-2.08,0,false
+quarter_turn,0,0,1,-0.5,1.5707963267948966,0,0,10,0,-1,0,0.08,-2.08,0,false
+inverse_rotation,0,0,0,0,1.5707963267948966,1,0,10,0,0,0.08,0,0,2.08,false
+beta_axis,0.25,-0.1,0,0.8660254037844386,0,0,3,10,0,1,0.25,0.06,0.25,4.06,false
+radial_limit,0,0,0,0,0,3,4,10,0,0,0,0,6,8,true
+at_limit,3,4,0,0,0,0,0,5,0,0,3,4,3,4,false
+release_limit,2,1,0,0,0,0,1,10,0,0,2,1.08,2,3.08,false
