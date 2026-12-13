@@ -251,35 +251,45 @@ block HeaterSupervisor {
     input temperature: F64 [K]
     output allow_heat: Bool = false
 
-    initial Off
-
-    state Off {
+    initial state Off {
         entry { allow_heat = false }
-        transition -> Heating when enable
+        if enable -> Heating
     }
+
     state Heating {
         entry { allow_heat = true }
-        transition -> Off when not enable priority 1
-        transition -> Holding when temperature >= 481.15 [K] priority 2
-        transition -> Fault when after 90 s priority 3
+        if not enable -> Off
+        else if temperature >= 481.15 [K] -> Holding
+        else if after 90 s -> Fault
     }
+
     state Holding {
-        transition -> Off when not enable
+        if not enable -> Off
     }
-    state Fault terminal {
+
+    terminal state Fault {
         entry { allow_heat = false }
     }
 
-    transition * -> Fault when not sensor_ok or temperature > 553.15 [K]
+    from any if not sensor_ok or temperature > 553.15 [K] -> Fault
 }
 ```
 
 ![HeaterSupervisor as a state diagram](images/cadlo-state-diagram.svg)
 
+**Transitions.** A transition is `if <guard> -> <State>`, optionally followed by an action block: `if fault -> Off { faults = faults + 1 }`. The guard comes first and the target last, so a line reads as it executes.
+
+- **Order.** Transitions joined by `else` form a chain that is evaluated in order, exactly like `if … else if …` in code: the first true guard wins. The order is visible in the text, with no priority numbers to maintain.
+- **Disjointness.** Transitions not joined by `else` must be mutually exclusive. If two of them can both be true, the compiler reports it with an input that makes both true, and the fix is to join them with `else` in the intended order.
+- **From any state.** `from any if <guard> -> <State>` applies in every state, is evaluated before the state's own transitions, and never fires from its own target state, so a latched fault is not re-entered every tick. Several `from any` transitions follow the same `else` rules.
+- **Guards are levels.** A guard is checked every tick and fires while it is true, as an `if` guard does in SysML v2. Edge-triggered events, which SysML v2 writes with `when`, are left to event entry points ([#9](https://github.com/cadlo-lang/cadlo/issues/9)).
+- **Modifiers.** `initial` marks the state the block starts in; `terminal` marks a state with no way out, such as a latched fault.
+- **Statements go in actions.** At state level only transitions and the `entry`, `during` and `exit` blocks are allowed. An ordinary `if` statement there is an error that points to `during { }`.
+
 **One tick.**
 
-1. Evaluate the `*` transitions, then those of the active state. Within a state, a lower priority number is evaluated first. Guards read inputs, params, variables and the time spent in the active state.
-2. Take at most one transition. Run the source state's `exit`, the transition's optional action, then the destination's `entry`.
+1. Evaluate the `from any` transitions, then those of the active state. Guards read inputs, params, variables and the time spent in the active state.
+2. Take at most one transition. Run the source state's `exit`, the transition's action, then the destination's `entry`. The new state's transitions are first evaluated on the next tick.
 3. If no transition fires, run the active state's optional `during`.
 4. Publish the outputs. As in every block, an output holds its value until an action assigns it, starting from its declared initial value. The active state is also available as an enum output, `active`, for traces and for other blocks.
 
@@ -289,11 +299,11 @@ block HeaterSupervisor {
 
 | Check | Result |
 | --- | --- |
-| A state cannot be reached from `initial` | Error |
+| A state cannot be reached from the `initial` state | Error |
 | In a block with several states, a state has no outgoing transition and is not marked `terminal` | Error |
-| Two guards in one state can both be true and have no `priority` | Error, with an input that makes both true when the compiler can find one |
-| The compiler cannot decide whether two guards overlap | Warning; add a `priority` to state the intent |
-| A guard is always false | Warning; the transition never fires |
+| Two transitions not joined by `else` can both be true | Error, with an input that makes both true when the compiler can find one |
+| The compiler cannot decide whether two such transitions overlap | Warning; join them with `else` to state the order |
+| A guard is always false, or an `else` branch can never be reached | Warning; the transition never fires |
 | An `after` duration is not a whole number of periods | Error |
 | An output is read before any action assigns it and has no initial value | Error |
 

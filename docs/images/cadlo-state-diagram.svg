@@ -19,13 +19,13 @@
 <rect x="364.0" y="240.0" width="112" height="40" rx="12" fill="none" fill-opacity="1" stroke="#c62828" stroke-width="1"/>
 <text x="420" y="264" font-size="13" font-weight="600" fill="#1f1f1f" text-anchor="middle">Fault</text>
 <path d="M220 260H360.0" fill="none" stroke="#c62828" stroke-width="1.25" marker-end="url(#r)"/>
-<text x="24" y="256" font-size="11.5" font-weight="600" fill="#1f1f1f" text-anchor="start">* from any state</text>
+<text x="24" y="256" font-size="11.5" font-weight="600" fill="#1f1f1f" text-anchor="start">from any state</text>
 <text x="24" y="274" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="start">sensor fault or above 553.15 K</text>
 <text x="290.0" y="122" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="middle">enable</text>
-<text x="290.0" y="168" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="middle">not enable · 1</text>
-<text x="540.0" y="132" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="middle">≥ 481.15 K · 2</text>
+<text x="290.0" y="168" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="middle">1. not enable</text>
+<text x="540.0" y="132" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="middle">2. ≥ 481.15 K</text>
 <text x="410.0" y="68" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="middle">not enable</text>
-<text x="430" y="204.0" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="start">after 90 s · 3</text>
+<text x="430" y="204.0" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="start">3. after 90 s</text>
 <text x="492.0" y="264" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="start">terminal: no way out</text>
-<text x="24" y="304" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="start">Numbers are transition priorities; the * transition is evaluated before any state's own.</text>
+<text x="24" y="304" font-size="11.5" font-weight="400" fill="#5f5f5f" text-anchor="start">Numbers give the order of the else if chain; from any is checked first and never re-enters Fault.</text>
 </svg>
