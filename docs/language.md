@@ -112,7 +112,7 @@ module Control {
 }
 ```
 
-- A function gets everything as arguments. It cannot read `dt`, `clock` or a block's variables, so `cadlo test` can test it on its own and code outside blocks can use it. The base language rejects recursion.
+- A function gets everything as arguments. It cannot read `dt`, `clock` or a block's variables, so a function test can check it on its own and code outside blocks can use it. The base language rejects recursion.
 - A source file declares top-level modules. Each module has its own names for functions, constants, structs, enums and blocks. A declaration can refer to members of its own module by short names; unqualified names then fall back to file-level declarations. Outside the module, use qualified names such as `Hall.step` and `Hall.Sample`. A `public Sample, step` list makes names accessible to other Cadlo scopes.
 - Put imports at file scope. `import std.Math` binds `Math`, so callers write `Math.clamp(value, lower, upper)`. `import Hall` loads a local module. `import filters.LowPass` loads `LowPass` from the declared local dependency `filters`. `import std.Blocks` brings in the standard blocks, and `std.Control` offers common controllers both as a function and as a block. See the [package layout and import rules](packages.md).
 - Use `struct` for named fields. Structs have value semantics, named constructors such as `Hall.Sample(tick = tick, code = code, reset = false)` that reject missing, duplicate and unknown fields, and `update(previous, field = value)`, which returns a copy with one field replaced.
@@ -379,27 +379,78 @@ Blocks compile to the controller contract, so the interpreter, the Rust backend,
 
 ## Tests and debugging
 
-Use `cadlo test <source.cadlo>` to run a zero-argument `test() -> Test.Result` in the interpreter. Import `std.Test` and return `Test.Result.Pass`, `Test.Result.Fail(message)`, or their tick-aware forms `PassAt` and `FailAt`. `Test.expect_f64` compares a field with an absolute tolerance, and `Test.expect_bool` checks a Boolean field. Both include the tick, field, expected value and actual value when they fail. Add `--native` to compile and run the same test through the Rust backend, and `--offline` to have Cargo build it offline.
+A test is its own declaration, not a block or a function. A block is part of the product and runs indefinitely; a test is a finite experiment that drives something, then judges what happened. `cadlo test` finds and runs every `test` in a package. Tests cannot be exported or instantiated, and they are never compiled into firmware.
 
-Unit tests exercise typed functions, single blocks and recorded inputs. Closed-loop tests are written in Cadlo as a test bench: a composite block that connects stimulus blocks, the controller and a plant simple enough to write as a block. The plant's outputs depend only on its variables, so the loop through the controller is not algebraic.
+**Function tests** check values directly:
 
 ```cadlo
-block HotendBench {
-    output temperature: F64 [K]
+test "pi_law clamps the integral" {
+    command, integral = pi_law(kp = 2.0, ki = 0.1, error = 50.0, integral = 39.9, dt = 0.05)
+    assert integral == 40.0
+    assert command ~= 140.0 within 1e-9
+}
+```
 
+**Block tests** wire the block under test the way a composite block does, run it, and assert over the whole run. Scenario inputs are standard stimulus blocks: `Constant`, `Step`, `Pulse`, `Ramp`, and `Schedule` for values that change at given times.
+
+```cadlo
+test "supervisor latches a sensor fault" {
+    block dut = HeaterSupervisor()
+    block enable = Constant(value = true)
+    block sensor = Step(at = 10 s, before = true, after = false)
+    block temp = Constant(value = 300.0 [K])
+
+    connect enable.y -> dut.enable
+    connect sensor.y -> dut.sensor_ok
+    connect temp.y -> dut.temperature
+
+    run every 50 ms for 20 s
+
+    assert eventually by 10.05 s: dut.active == Fault
+    assert after 10.05 s always: not dut.allow_heat
+    assert never: dut.active == Holding
+}
+```
+
+A closed-loop test connects the controller to a plant simple enough to write as a block. The plant's outputs depend only on its variables, so the loop is not algebraic:
+
+```cadlo
+test "hotend reaches 210 °C and holds it" {
     block controller = HotendController()
     block plant = ThermalMass(capacity = 18.0 [J/K], loss = 0.042 [W/K], ambient = 298.15 [K])
 
     connect plant.temperature -> controller.temperature
     connect controller.heater -> plant.power
-    connect plant.temperature -> temperature
+
+    run every 50 ms for 80 s
+
+    assert eventually by 60 s: plant.temperature >= 483.15 [K]
+    assert always: plant.temperature <= 486.15 [K]
+    assert after 65 s always: abs(plant.temperature - 483.15 [K]) <= 2.0 [K]
 }
 ```
 
-A `test()` function runs the bench at a chosen period for a number of ticks and asserts on its outputs, variables and transition ticks. Scenario inputs are standard blocks rather than configuration: `Step`, `Pulse`, `Ramp`, and `Schedule` for values that change at given ticks. Report failures through the same command in the terminal, editor, and CI.
+`run every <period> for <duration>` sets the base period and the length of the run. Signals are named by path, such as `controller.pi.integral` or `dut.active`, so a test can check internal variables as well as ports.
+
+**Assertions.** In a function test, `assert` checks a value once. In a block test, an assertion is judged over the whole run with one of a small, bounded set of forms:
+
+| Form | Passes when |
+| --- | --- |
+| `assert always: p` | `p` holds on every tick of the run |
+| `assert never: p` | `p` holds on no tick |
+| `assert eventually by T: p` | `p` holds on some tick at or before `T` |
+| `assert after T always: p` | `p` holds on every tick from `T` on |
+| `assert at T: p` | `p` holds on the tick at `T` |
+| `a ~= b within tol` | Approximate equality, usable in any assertion |
+
+Times must be whole numbers of the base period. The forms do not nest. They mean the same as Run42's verdicts over a whole run, so a developer's test and the system verification agree on what "always" and "by 60 s" mean.
+
+**Failures** report the test, the assertion, the first failing tick and its time, and the values of the signals the assertion reads, and open the trace at that tick. A failed `eventually` reports the closest value the signal reached. `--native` runs the same tests through the generated Rust, and `--offline` builds it without network access.
+
+**Invariants in blocks.** A block's `step` or actions may also contain `assert p`, such as `assert integral <= limit`. In tests and simulation, a violated invariant fails the run at that tick. On firmware, the target decides what happens: a trap, a logged fault, or nothing.
 
 Physical plants in Modelica or FMI belong to Run42. It runs the same exported block, or the firmware built from it, through the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)), with the wiring taken from the SysML v2 model.
 
-Backend parity replays the same inputs through the interpreter and native code. Compare states, flags, and transition ticks exactly. Numeric assertions specify tolerances when the contract permits variation. Closed-loop tests run each backend against a fresh plant and check system requirements independently.
+Backend parity replays the same inputs through the interpreter and native code. Compare states, flags, and transition ticks exactly. Numeric assertions specify tolerances when the contract permits variation. Block tests run each backend against a fresh plant and judge their assertions independently.
 
 Treat trace data as evidence a developer can inspect. A run should identify its source, project and simulator inputs, time base, backend, and selected signals. Lead with the first failed assertion and open the trace at the failing tick. A source-level debugger and a replay viewer can share source identities and typed variable descriptions. [Trace and debugging design](tracing.md)
