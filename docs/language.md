@@ -119,7 +119,7 @@ module Control {
 
 ### Host entry points
 
-Entry points are declared in the source, so there are no host configuration files. `export block HotendController` makes a block a controller that a host can run, and `export fn` makes a function callable from Rust or another host. An application in a package starts at `fn main` in `src/main.cadlo`. `cadlo build`, `cadlo test`, replay and the generated library find exported entry points by name; when a source exports more than one block, `--block` picks one. The package manifest, `Cadlo.toml`, holds package metadata, dependencies and build targets, never program logic or wiring.
+Entry points are declared in the source, so there are no host configuration files. `export HotendController every 50 ms` makes a block a controller that a host can run, at that base period, and `export fn` makes a function callable from Rust or another host. An application in a package starts at `fn main` in `src/main.cadlo`. `cadlo build`, `cadlo test`, replay and the generated library find exported entry points by name; when a source exports more than one block, `--block` picks one. The package manifest, `Cadlo.toml`, holds package metadata, dependencies and build targets, never program logic or wiring.
 
 ### Standalone programs
 
@@ -175,8 +175,6 @@ A composite block instantiates other blocks and joins their ports with `connect`
 
 ```cadlo
 block HotendController {
-    period 50 ms
-
     input temperature: F64 [K]
     output heater: F64 [W]
 
@@ -191,6 +189,8 @@ block HotendController {
     connect pi.command -> limit.u
     connect limit.y -> heater
 }
+
+export HotendController every 50 ms
 ```
 
 ![HotendController as a block diagram, with the execution order the compiler derives](images/cadlo-block-diagram.svg)
@@ -210,13 +210,33 @@ block HotendController {
 
 ## Time and rates
 
-The sample period is declared once, on a block, and everything else reads it. This applies the design of [#11](https://github.com/cadlo-lang/cadlo/issues/11) to blocks and gives the multi-rate work of [#9](https://github.com/cadlo-lang/cadlo/issues/9) its structure.
+A block definition has no period. A PI or a filter uses `dt` and works at whatever rate it is given, so the same block can run at 10 kHz in a current loop and at 10 Hz in a temperature loop. The rate is decided where a block is used, and the base period is part of the contract with the runner. This applies the design of [#11](https://github.com/cadlo-lang/cadlo/issues/11) to blocks and gives the multi-rate work of [#9](https://github.com/cadlo-lang/cadlo/issues/9) its structure.
 
-- **Period.** `period 50 ms` declares a block's sample period as a `Duration` (signed 64-bit nanoseconds). A block without its own `period` runs at the period of the block that contains it. The top-level block must declare one.
-- **`dt` and `clock`.** Inside `step`, `dt` is the period in seconds as `F64`, and `clock` holds `tick`, `now` and `elapsed_ticks` as [#11](https://github.com/cadlo-lang/cadlo/issues/11) defines them. Both are read-only, so a gain or filter never repeats the period as a number. There is no wall clock: a block stays a deterministic function of its state, inputs and clock.
-- **Rates.** Every period in a block tree is an integer multiple of the fastest one, the base rate. Blocks at a slower rate run on the ticks where their period divides the base tick.
-- **Rate crossings.** A connection between ports at different rates is an error unless it passes through a `RateTransition` block. Slow to fast holds the last published value; fast to slow takes the value at the slow block's tick. The block's `initial` parameter gives the value before the first slow tick, so what each block sees at a shared tick is always defined.
-- **Runners.** At each base tick a runner samples the inputs, calls the step once, writes the outputs and holds them until the next tick; a failed step is reported with its tick. The generated code exposes the base period and each rate. `cadlo run`, `cadlo test`, the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)) and Run42 step at the declared period, and Run42 rejects a communication step that differs from it.
+```cadlo
+block HeaterControl {
+    input temperature: F64 [K]
+    output heater: F64 [W]
+
+    block controller = HotendController()
+    block supervisor = HeaterSupervisor() every 500 ms
+    ...
+}
+
+export HeaterControl every 50 ms
+```
+
+- **Base period.** `export HeaterControl every 50 ms` declares the period at which the runner calls the step, as a `Duration` (signed 64-bit nanoseconds). Every exported block has one.
+- **Rates.** An instance runs at the rate of the block that contains it, unless its instantiation says `every`. That rate must be an integer multiple of the enclosing rate. Cadlo generates the schedule: the runner calls only the base-rate step, and a 500 ms instance runs on every tenth call of a 50 ms step.
+- **Assumptions.** A block tuned for a rate can state it, for example `requires period <= 10 ms`, and the compiler rejects an instantiation that runs it slower.
+- **`dt` and `clock`.** Inside `step`, `dt` is the instance's period in seconds as `F64`, and `clock` holds `tick`, `now` and `elapsed_ticks` as [#11](https://github.com/cadlo-lang/cadlo/issues/11) defines them. Both are read-only. There is no wall clock: a block stays a deterministic function of its state, inputs and clock.
+- **Rate crossings.** A connection between instances at different rates is an error unless it passes through a `RateTransition` block. Slow to fast holds the last published value; fast to slow takes the value at the slow instance's tick. The block's `initial` parameter gives the value before the first slow tick, so what each block sees at a shared tick is always defined.
+
+**What the runner owns.** Cadlo cannot make a timer interrupt, an RTOS task or a simulator call the step on time; the runner decides when it runs. Cadlo makes the contract explicit and catches what it can:
+
+- The generated code exports the base period, such as `PERIOD_NS`, so firmware configures its timer from it rather than repeating the number.
+- At each base tick a runner samples the inputs, calls the step once, writes the outputs and holds them until the next tick; a failed step is reported with its tick. `cadlo run`, `cadlo test`, the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)) and Run42 step at the declared period, and Run42 rejects a communication step that differs from it.
+- On hardware, the runner fills `clock.elapsed_ticks` from its own timer. A value above 1 means samples were missed, and a block can latch a fault on it. A runner that passes real timestamps also makes a step called too early visible.
+- Whether a step fits within its period on the target is measured, not proven.
 
 Event entry points, such as an interrupt on a Hall edge, are designed separately ([#9](https://github.com/cadlo-lang/cadlo/issues/9)). Supervisory events carry explicit order for ties, and a bounded event queue needs a declared overflow policy. Hardware adapters define how missing inputs, deadline misses, and execution errors are handled; timing and memory budgets are measured on the chosen target. The [controller subset](controller-subset.md) lists what the controller check enforces today.
 
@@ -263,7 +283,7 @@ block HeaterSupervisor {
 3. If no transition fires, run the active state's optional `during`.
 4. Publish the outputs. As in every block, an output holds its value until an action assigns it, starting from its declared initial value. The active state is also available as an enum output, `active`, for traces and for other blocks.
 
-`after 90 s` is true once the block has spent that long in the active state, counted in ticks. The duration must be a whole number of periods.
+`after 90 s` is true once the block has spent that long in the active state, counted in ticks. The duration must be a whole number of the instance's periods, which the compiler checks for each instantiation.
 
 **Static checks.**
 
@@ -355,7 +375,6 @@ Unit tests exercise typed functions, single blocks and recorded inputs. Closed-l
 
 ```cadlo
 block HotendBench {
-    period 50 ms
     output temperature: F64 [K]
 
     block controller = HotendController()
@@ -367,7 +386,7 @@ block HotendBench {
 }
 ```
 
-A `test()` function runs the bench for a number of ticks and asserts on its outputs, variables and transition ticks. Scenario inputs are standard blocks rather than configuration: `Step`, `Pulse`, `Ramp`, and `Schedule` for values that change at given ticks. Report failures through the same command in the terminal, editor, and CI.
+A `test()` function runs the bench at a chosen period for a number of ticks and asserts on its outputs, variables and transition ticks. Scenario inputs are standard blocks rather than configuration: `Step`, `Pulse`, `Ramp`, and `Schedule` for values that change at given ticks. Report failures through the same command in the terminal, editor, and CI.
 
 Physical plants in Modelica or FMI belong to Run42. It runs the same exported block, or the firmware built from it, through the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)), with the wiring taken from the SysML v2 model.
 
