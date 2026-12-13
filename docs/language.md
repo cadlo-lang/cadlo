@@ -1,8 +1,18 @@
 # Cadlo language design
 
-Cadlo is a general programming language with a first-class workflow for numerical algorithms and sampled control. The same checked source should move from interactive execution and recorded replay to an optimized Rust artifact. A deployment target adds requirements on available operations, memory, and time. The portable algorithm keeps its meaning across targets.
+Cadlo is a language for embedded application logic: numerical algorithms, sampled control and supervisory state machines. The same checked source moves from interactive execution and recorded replay to generated Rust, and later C, for a microcontroller. A deployment target adds requirements on available operations, memory and time. The portable algorithm keeps its meaning across targets.
 
-Cadlo takes its source notation from Julia and MATLAB, and its day-to-day usability goals from C# and .NET. A developer should be able to open a project, navigate definitions, inspect inferred types and shapes, fix a diagnostic, and run a test with the same compiler in the editor and CLI. Prefer predictable defaults, explicit conversions, and a small set of constructs that combine well. [Julia functions](https://docs.julialang.org/en/v1/manual/functions/) · [.NET testing workflow](https://learn.microsoft.com/en-us/dotnet/core/testing/)
+Control logic is built from **blocks**: units with declared parameters, inputs, outputs and variables, composed with `connect` statements, the way Simulink composes a model. Every block is a state machine the compiler can analyse. Algorithms that need no memory between ticks stay ordinary **functions**, grouped in **modules**.
+
+This document describes the language as designed. Cadlo 0.1 implements part of it; the [Blocks milestone](https://github.com/cadlo-lang/cadlo/milestone/5) tracks the work to reach the rest.
+
+## Where Cadlo fits
+
+Cadlo implements the control logic that runs on one part of a system and compiles to firmware. A system model, such as a SysML v2 model, describes the system itself: its parts, interfaces, requirements and verification cases. A block's interface can be generated from a SysML v2 port definition ([#14](https://github.com/cadlo-lang/cadlo/issues/14)), and a simulator such as Run42 runs the block, or the firmware built from it, against a plant model to check the requirements. Cadlo does not model plants, requirements or physical structure.
+
+![SysML v2 describes the system, Cadlo implements its control logic](images/cadlo-fit.svg)
+
+Out of scope: continuous-time blocks (plants stay in the simulation layer), dynamic allocation, and graphical editing. A diagram is a generated view of the text, never the source.
 
 ## Application contracts
 
@@ -11,59 +21,73 @@ Cadlo takes its source notation from Julia and MATLAB, and its day-to-day usabil
 | `main(args) -> exit_status` | Run an application or offline analysis tool. | Supply arguments, permitted I/O, and process lifetime. |
 | `init() -> State` and `step(State, Inputs) -> (State, Outputs)` | Run a sampled controller or supervisor. | Own the clock, sample typed inputs, apply outputs, and handle operational failures. |
 
-These are ordinary typed functions. Entry selection and capabilities come from project, simulation, or board configuration. A simulator and a firmware image can call the same controller. The standalone [trace analyzer](../examples/bldc/trace_summary.cadlo) and [BLDC controller](../examples/bldc/current_control.cadlo) exercise these contracts today. [Target adapters](targets.md) · [Simulation wiring](simulation.md)
+The compiler generates the controller pair from the top-level block (see [Lowering](#lowering)); `main` is an ordinary typed function. A simulator and a firmware image call the same controller. The standalone [trace analyzer](../examples/bldc/trace_summary.cadlo) and [BLDC controller](../examples/bldc/current_control.cadlo) exercise these contracts today. [Target adapters](targets.md) · [Simulation wiring](simulation.md)
 
-## Julia as the syntax reference
+## Syntax
 
-When adding a feature with an equivalent in Julia, start with Julia's spelling and familiar behavior. Use this rule for function and loop blocks, indexing, ranges, array literals, and elementwise operators. The [state-space and PI examples](../examples/numerical-comparison/README.md) show how ordinary algorithm functions can use the same source text in both languages.
+Every body uses braces: functions, blocks, states, `if`, `for`, `match`, modules, structs and enums. Cadlo sits next to SysML v2 models, which use braces, and its users write C and Rust.
 
-Deviate when a difference makes types or shapes easier to check, keeps allocation visible, or gives deployment a clearer contract. Document each difference with a short example, including cases where familiar syntax has different semantics. For example, proposed `.*` expressions initially accept matching shapes or a scalar paired with an array. Broader Julia broadcasting remains a separate design decision. Likewise, Cadlo specializes calls based on statically determined types and shapes. Julia-style method dispatch is outside the initial subset.
+The numerical notation follows Julia and MATLAB, because that is where the familiarity pays off: one-based indexing, inclusive ranges `1:n`, matrix literals `[1.0 0.1; 0.0 1.0]`, `*` for matrix products and `.*` for elementwise operations.
 
-Treat source portability as a property of the documented subset. Track it with paired examples and shared expected outputs as the language grows. Implement Cadlo's parser, compiler, examples, and documentation in this project. Any reuse of upstream implementation material follows the license for that material. [Julia functions](https://docs.julialang.org/en/v1/manual/functions/) · [Julia arrays](https://docs.julialang.org/en/v1/manual/arrays/) · [Julia license](https://github.com/JuliaLang/julia/blob/master/LICENSE.md)
+| Construct | Spelling |
+| --- | --- |
+| Function | `fn step(x: F64) -> F64 { ... }` |
+| Type annotation | `x: F64` |
+| Type parameters | `Vec<F64, 3>`, `PI<T: Real>` |
+| Condition | `if a { ... } else if b { ... } else { ... }` |
+| Loop | `for i in 1:n { ... }` |
+| Match | `match m { A => ..., B => ... }` |
+| Struct | `struct S { a: F64, b: I64 }` |
+| Statement end | newline; `;` optional between statements on one line |
+
+`fn` and `x: T` make parameters, block ports and struct fields read the same way. Type parameters use angle brackets because braces open bodies.
+
+When a feature has an equivalent in Julia, start from Julia's spelling and behaviour for numerics: indexing, ranges, array literals and elementwise operators. Deviate when a difference makes types or shapes easier to check, keeps allocation visible, or gives deployment a clearer contract, and document each difference with a short example. Cadlo specializes calls on statically determined types and shapes; Julia-style method dispatch is outside the language. [Julia functions](https://docs.julialang.org/en/v1/manual/functions/) · [Julia arrays](https://docs.julialang.org/en/v1/manual/arrays/)
 
 ## What Cadlo shares with Rust
 
-| Area | Cadlo's proposed model |
+| Area | Cadlo's model |
 | --- | --- |
-| Static types | Infer local types and resolve calls before execution. Optional function annotations are planned for statically determined call sites. A host entry point has a concrete signature. |
+| Static types | Infer local types and resolve calls before execution. A host entry point has a concrete signature. |
 | Data and control flow | Use structs, tuples, tagged enums, and exhaustive pattern matching. Local assignment can update a binding while preserving its type. Use `Option` and `Result` where absence and failure are expected. |
-| Memory and mutation | Give scalar values, small records, and fixed-size aggregates value semantics. Keep the initial controller subset free of user-written lifetime annotations and general references. State transitions take a value and return the updated state. The compiler can reuse storage when the change is unobservable. Rust's ownership and lifetime rules inform the backend and any future borrowing design. [Rust ownership](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html) · [Rust lifetimes](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html) |
-| Libraries and generics | Start with modules, packages, and statically resolved functions that can specialize to concrete argument types and shapes. Introduce named type and shape parameters as numerical libraries need to express relationships in their public APIs. |
-| Platform effects | Keep allocation, clocks, and I/O visible at library or adapter boundaries. The same control function can run on a virtual clock or from a hardware runner. |
+| Memory and mutation | Give scalar values, small records, and fixed-size aggregates value semantics. Keep the controller subset free of user-written lifetime annotations and general references. State transitions take a value and return the updated state. The compiler can reuse storage when the change is unobservable. [Rust ownership](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html) |
+| Libraries and generics | Modules, packages, and statically resolved functions that specialize to concrete argument types and shapes. Functions and blocks take type parameters such as `T: Real` (see [Numeric types](#numeric-types)). |
+| Platform effects | Keep allocation, clocks, and I/O visible at library or adapter boundaries. The same control logic can run on a virtual clock or from a hardware runner. |
 
 ## What makes a first program easier to write
 
-- **A smaller memory model.** Begin with value semantics and mutation of local variables. Large arrays and shared buffers need explicit views or destinations so their costs remain visible. Add those rules when the first numerical libraries need them. Value semantics leave the compiler free to elide copies.
-- **Numeric types that explain the problem.** A shape error in `matmul(a, x)` should report that a `2 × 3` matrix expects a vector of length 3, and show where the supplied length came from. Preserve explicit precision changes and predictable numeric behavior across interpreter and Rust output.
+- **A smaller memory model.** Begin with value semantics and mutation of local variables. Large arrays and shared buffers need explicit views or destinations so their costs remain visible. Value semantics leave the compiler free to elide copies.
+- **Numeric types that explain the problem.** A shape error in `matmul(a, x)` should report that a `2 × 3` matrix expects a vector of length 3, and show where the supplied length came from. Preserve explicit precision changes and predictable numeric behavior across interpreter and generated code.
 - **An interactive workflow.** Edit and run a checked function against recorded inputs without a native rebuild. Discover types, dimensions, and definitions in the [editor](editor-tooling.md), and use the same source when building the deployment artifact.
 
-The trade-off is that the first language surface supports fewer low-level memory patterns. Rust interop gives libraries a path to native buffers and device APIs while Cadlo's ordinary control and numerical code stays small.
+The trade-off is that the language supports fewer low-level memory patterns. Rust interop gives libraries a path to native buffers and device APIs while ordinary control and numerical code stays small.
 
 ## Lessons from existing languages
 
 | Source | Takeaway for Cadlo |
 | --- | --- |
-| [Julia functions](https://docs.julialang.org/en/v1/manual/functions/) and [arrays](https://docs.julialang.org/en/v1/manual/arrays/) | Use `function … end`, `x::T` annotations, one-based array indexing, and dot operators for elementwise expressions. Let people write straightforward numerical loops. Start with statically resolved calls. |
+| [Julia](https://docs.julialang.org/en/v1/manual/arrays/) | One-based array indexing, ranges and dot operators for elementwise expressions. Let people write straightforward numerical loops. Start with statically resolved calls. |
 | [Python](https://docs.python.org/3/tutorial/interpreter.html) and [NumPy](https://numpy.org/doc/stable/user/basics.broadcasting.html) | Make interactive evaluation a normal entry point. Give arrays a small, composable API. Check shape compatibility and make broadcast allocation visible. |
 | [MATLAB](https://www.mathworks.com/help/matlab/matlab_prog/array-vs-matrix-operations.html) | Make vectors and matrices easy to express. Give matrix multiplication and elementwise multiplication separate spellings. |
-| [Simulink](https://www.mathworks.com/help/simulink/ug/handle-rate-transitions.html) | Treat sample periods, state updates, and rate crossings as part of model semantics. Simulate the schedule that the deployment artifact will use. |
-| [Stateflow](https://www.mathworks.com/help/stateflow/index.html) | Make modes, transition conditions, and time-based events easy to inspect. Use a typed state machine as the source for traces and future diagram views. |
+| [Simulink](https://www.mathworks.com/help/simulink/ug/handle-rate-transitions.html) | Blocks with ports, composed by connections. Treat sample periods, state updates, and rate crossings as part of model semantics. Write an algorithm once and choose its data types per application, as with [Fixed-Point Designer](https://www.mathworks.com/products/fixed-point-designer.html). |
+| [Stateflow](https://www.mathworks.com/help/stateflow/index.html) | Make modes, transition conditions, and time-based events easy to inspect. Use a typed state machine as the source for traces and diagram views. |
 | [Zig](https://ziglang.org/documentation/master/#Memory) and [Roc](https://www.roc-lang.org/docs/main/langref/platforms/) | Make storage requirements visible and obtain clocks, files, logging, and hardware services through platform adapters. |
 
-## Proposed surface
+## Values, types and arrays
 
-- Close `function`, `if`, `for`, `module`, and `struct` blocks with `end`. Use `return` for a function's result. Infer a local type on first assignment and check later assignments against it. Parameter and result annotations are independently optional in the design. For example, `function step(x::F64)` constrains the argument and leaves the result inferred.
-- Start with `Bool`, `I64`, `F64`, tuples, and structs. Add closed enums and exhaustive `match` for supervisory logic. Numeric literals can take a type from context. A decimal literal defaults to `F64`, and an integer literal defaults to `I64`. Integer-to-float conversions of existing values are explicit. Overflow and out-of-bounds indexing produce defined errors in both backends.
+- Start with `Bool`, `I64`, `F64`, tuples, and structs, closed enums and exhaustive `match`. Numeric literals can take a type from context. A decimal literal defaults to `F64`, and an integer literal defaults to `I64`. Integer-to-float conversions of existing values are explicit. Overflow and out-of-bounds indexing produce defined errors in both backends.
+- Infer a local type on first assignment and check later assignments against it. Parameter and result annotations are independently optional. An annotation is a constraint on calls or results; it does not insert a conversion. A standalone export called from Rust or another host needs a fixed interface. If the compiler cannot determine a type it needs to execute or emit code, it reports which annotation is needed.
+- A vector literal such as `[0, 0, 0, 0, 0, 0]` has a fixed length. `values[1]` reads its first item, and `setindex(values, x, i)` returns a vector with one element replaced.
 - Use one-based array indexing and inclusive ranges such as `1:n`. Check array bounds in Cadlo terms, then lower to zero-based offsets for Rust. An index of 0 is invalid. The virtual clock can still label its initial tick 0.
-- Plan column vectors and matrices such as `Vec{F64, 3}` and `Mat{F64, 3, 3}`, with literals such as `[1.0, 2.0]` and `[1.0 0.1; 0.0 1.0]`. Use `*` for matrix products and scalar scaling, `.*` for elementwise multiplication, and `dot(a, b)` for a dot product. The initial dot operations accept same-shape operands or a scalar paired with an array. Defer implicit expansion of singleton dimensions until there are examples to test the axis rules.
-- Check static dimensions at compile time. Dynamic shape checks return structured errors. Small fixed-size aggregates have value semantics. For large arrays, specify views and preallocated destinations before introducing features that can hide allocation or aliasing. Start with a small, defined set of array operators lowered to shared library calls.
+- Column vectors and matrices such as `Vec<F64, 3>` and `Mat<F64, 3, 3>` have literals such as `[1.0, 2.0]` and `[1.0 0.1; 0.0 1.0]`. Use `*` for matrix products and scalar scaling, `.*` for elementwise multiplication, and `dot(a, b)` for a dot product. Dot operations accept same-shape operands or a scalar paired with an array; there is no implicit expansion of singleton dimensions.
+- Check static dimensions at compile time. Dynamic shape checks return structured errors. For large arrays, specify views and preallocated destinations before introducing features that can hide allocation or aliasing.
 
-A state-space update can then read like the equation:
+A state-space update reads like the equation:
 
-```text
-function step(A, b, x, u)
+```cadlo
+fn step(A, b, x, u) {
     return A * x + b * u
-end
+}
 
 A = [1.0 0.1; 0.0 1.0]
 b = [0.0, 0.1]
@@ -71,70 +95,272 @@ x = [1.0, 0.0]
 next = step(A, b, x, 2.0)
 ```
 
-In the REPL this call infers a `Mat{F64, 2, 2}`, two `Vec{F64, 2}` values, and an `F64` scalar. The result is a `Vec{F64, 2}` with value `[1.0, 0.2]`. The compiler checks the products, the sum, and the result for this specialization. Calling the same source with a length-3 `x` produces a shape error before evaluation.
+In the REPL this call infers a `Mat<F64, 2, 2>`, two `Vec<F64, 2>` values, and an `F64` scalar. The result is a `Vec<F64, 2>` with value `[1.0, 0.2]`. Calling the same source with a length-3 `x` produces a shape error before evaluation.
 
-An annotation is a constraint on calls or results. It does not insert a conversion. Cadlo callers can use an unannotated library function through a checked call. A standalone export called from Rust or another host needs a fixed interface supplied through a signature or a typed wrapper. If there is no call or boundary contract from which to infer types, the editor can show the uninstantiated definition. If the compiler cannot determine a type it needs to execute or emit code, it reports which annotation is needed.
+## Functions and modules
 
-## Modules and structs
+Functions are the reusable, stateless part of Cadlo: a pure computation with no variables between calls, no time and no ports. A block's `step`, a guard, an action and another function can all call one. A control law, `clamp`, a Clarke transform or a table interpolation is a function; it becomes a block only when it needs memory between ticks or a place in a block diagram.
 
-A source file can declare top-level `module … end` blocks. Each module has its own names for functions, constants, structs, and enums. A declaration can refer to members of its own module by their short names. Unqualified names then fall back to file-level declarations. Outside the module, use qualified names such as `Hall.step` and `Hall.Sample`. A `public Sample, step` list makes those names accessible to other Cadlo scopes.
+```cadlo
+module Control {
+    public pi_law, PI
 
-Put imports at file scope. `import std.Math` binds `Math`, so callers write `Math.clamp(value, lower, upper)`. `import Hall` loads a local module. `import filters.LowPass` loads `LowPass` from the declared local dependency `filters`. Imported names are file-local and are visible within the file's module blocks. See the [package layout and import rules](packages.md) for lookup paths.
+    fn pi_law(kp: F64, ki: F64, error: F64, integral: F64, dt: F64) -> (F64, F64) {
+        next = integral + ki * error * dt
+        return (kp * error + next, next)
+    }
+}
+```
 
-Use `struct` for named fields. The earlier `record` spelling remains accepted. Both use the same value semantics, named constructors, and `update` operation. The motor estimator calls `Hall.step(state, sample)`, with `sample` constructed as `Hall.Sample(tick = tick, code = code, reset = false)`.
+- A function gets everything as arguments. It cannot read `dt`, `clock` or a block's variables, so `cadlo test` can test it on its own and code outside blocks can use it. The base language rejects recursion.
+- A source file declares top-level modules. Each module has its own names for functions, constants, structs, enums and blocks. A declaration can refer to members of its own module by short names; unqualified names then fall back to file-level declarations. Outside the module, use qualified names such as `Hall.step` and `Hall.Sample`. A `public Sample, step` list makes names accessible to other Cadlo scopes.
+- Put imports at file scope. `import std.Math` binds `Math`, so callers write `Math.clamp(value, lower, upper)`. `import Hall` loads a local module. `import filters.LowPass` loads `LowPass` from the declared local dependency `filters`. `import std.Blocks` brings in the standard blocks, and `std.Control` offers common controllers both as a function and as a block. See the [package layout and import rules](packages.md).
+- Use `struct` for named fields. Structs have value semantics, named constructors such as `Hall.Sample(tick = tick, code = code, reset = false)` that reject missing, duplicate and unknown fields, and `update(previous, field = value)`, which returns a copy with one field replaced.
 
 ### Host entry points
 
-For `controller.cadlo`, place `controller.host.toml` beside it to select entry points for the replay CLI and generated Rust library. An alias can name a function at file scope or inside a module declared in that file. The compiler checks the target name and uses its typed signature in the Rust interface.
+The top-level block of a controller is its entry point; `cadlo build --block HotendController` selects it. A `controller.host.toml` beside `controller.cadlo` can name the block, or the functions a host calls, so the replay CLI and the generated library use the same selection without command-line flags:
 
 ```toml
 [entrypoints]
-init = "Drive.initialize"
-step = "Drive.advance"
+block = "Drive.Controller"
+main = "Tools.summarize"
 ```
 
-This makes `init` and `step` available to the thermal replay harness and as public Rust functions. A host configuration selects the full set of entry points. A source without a host configuration can still use the legacy `export function` spelling.
+The compiler checks each target name and uses its typed interface in the generated code.
 
 ### Standalone programs
 
-A hosted program defines `function main(args::List{String}) -> I64`, or selects a function with that signature as its host `main`. The interpreter takes arguments after `--` in `cadlo run`. The generated executable takes its arguments directly. Return 0 for success or a status in the range 1 through 255. `cadlo check source.cadlo --no-std` rejects source that requires hosted types or operations.
+A hosted program defines `main(args: List<String>) -> I64`, or selects a function with that signature as its host `main`. The interpreter takes arguments after `--` in `cadlo run`. The generated executable takes its arguments directly. Return 0 for success or a status in the range 1 through 255. `cadlo check source.cadlo --no-std` rejects source that requires hosted types or operations.
 
-Application code can unpack tuples with `ok, value = parse(text)`. A loop `for i in first:last` evaluates its integer bounds once and visits the inclusive interval in ascending order. It executes zero times when the first bound exceeds the last. Payload variants such as `Error(I64, String)` carry typed values and bind them with `case Read.Error(row, message)`. Loop variables and case bindings are local to their blocks. The [trace analyzer](../examples/bldc/trace_summary.cadlo) exercises these features together.
+Application code can unpack tuples with `ok, value = parse(text)`. A loop `for i in first:last` evaluates its integer bounds once and visits the inclusive interval in ascending order. It executes zero times when the first bound exceeds the last. Payload variants such as `Error(I64, String)` carry typed values and bind them in a `match` arm. Loop variables and match bindings are local to their blocks. The [trace analyzer](../examples/bldc/trace_summary.cadlo) exercises these features together.
 
-## Time, state, and effects
+## Blocks
 
-A step takes the prior state and a snapshot of inputs, then returns the next state and outputs. A runner owns the clock, samples inputs, calls the step, commits state and publishes outputs. The simulator advances a virtual clock. Production supplies a clock and I/O through an adapter. Use integer ticks and integer period multiples initially.
+A block is a named unit with declared parameters, inputs, outputs and variables, an optional `init`, and its behaviour. The behaviour is either a `step` or a set of states and transitions, and either way the block is a state machine: a block with a `step` has one implicit state, `main`. A composite block has no behaviour of its own; it contains other blocks and connections.
 
-Add a bounded, single-threaded multirate schedule after the single-rate milestone. On coincident ticks, tasks read the previous published values across rate boundaries, then publish their updates together. A sample-and-hold crossing specifies an initial value and exposes the timestamp of the last update. A different crossing policy must be explicit in the model. This gives a precise answer to what each task sees at a shared tick.
+```cadlo
+block PI {
+    param kp: F64
+    param ki: F64
+    param limit: F64 = 40.0
 
-Supervisory events carry explicit order for ties. A bounded event queue needs a declared overflow policy. A supervisor's modes and transitions should be inspectable and testable as a state machine. Work on continuous-time plants begins in the simulation layer, with the time step and solver configured independently of the deployed discrete controller.
+    input error: F64 [K]
+    output command: F64 [W]
 
-The [v1 controller subset](controller-subset.md) checks the selected initializer and step and their transitive calls for host types, host operations, and runtime loop bounds. The base language rejects recursion. Hardware adapters define how missing inputs, deadline misses, and execution errors are handled. Timing and memory budgets are measured on the chosen target.
+    var integral: F64 = 0.0
 
-## State machines and decisions
+    step {
+        integral = clamp(integral + ki * error * dt, -limit, limit)
+        command = kp * error + integral
+    }
+}
+```
 
-Start with flat, typed state machines for supervisors. A definition declares an initial state and named transitions with an origin, a destination, and a Boolean guard. Read guards against the prior state and the current input snapshot. Take at most one transition per tick. Unambiguous guards can share a priority. When guards may overlap, require an explicit precedence or report the ambiguity. Apply the winning transition, commit the next state, and publish its outputs together. Use integer ticks for timeouts, and give inhibit and fault transitions explicit precedence over ordinary progress.
+| Declaration | Meaning | Rules |
+| --- | --- | --- |
+| `param` | A value fixed when the block is instantiated | Compile-time constant; may have a default; the compiler specializes on it |
+| `input` | A value supplied each tick | Read-only; the value of the current tick |
+| `output` | A value published each tick | Holds its last value until assigned; needs an initial value unless assigned on every path of every tick |
+| `var` | A variable kept between ticks | Needs an initial value, from its declaration or from `init` |
+| `init { }` | Runs once before the first tick | Optional; reads params, writes variables; no inputs or outputs; not a state, so it takes no tick |
+| `step { }` | The behaviour of the single state `main`, run once per tick | Reads params, inputs and variables; writes variables and outputs |
+| `state Name { }` | A named state, used instead of `step` | See [Blocks with states](#blocks-with-states) |
 
-Keep the checked transition definition as the source for both lowering and diagram generation. Each executed transition can carry its stable identity, source location, tick, old and new state, and the guard evidence used to select it. Hierarchical states and parallel regions need their own event and scheduling semantics.
+A start-up phase that spans ticks, such as sensor warm-up or calibration, is a state like any other, with a transition to the running state.
 
-Use typed decision tables for rules that compute a value from a snapshot. Start with a unique matching rule and an explicit fallback when the inputs are not covered. Declare precedence where overlaps are intentional. Check overlaps, gaps, and shadowed rows for finite domains or simple ranges the compiler can analyze. Surface ambiguous matches during execution when static checking cannot resolve them. A decision tree can be a view of these rules. [Stateflow transitions](https://www.mathworks.com/help/stateflow/ug/transitions.html) · [DMN decision tables](https://www.omg.org/spec/DMN/1.4/PDF#page=85)
+**Semantics of a step.** Statements run in order, like a function body, so `command` above uses the updated `integral`. The step is still a pure function: it takes the previous state and the input snapshot and returns the next state and the outputs. No other block can read a block's variables; it sees only outputs. The compiler lowers it to the `step(State, Inputs) -> (State, Outputs)` form of the controller contract.
+
+**Feedthrough.** The compiler works out from the step body which outputs depend on which inputs in the same tick. An output that depends only on variables and params, as in a unit delay, has no direct feedthrough and can close a feedback loop. Nobody declares this by hand.
+
+**Units.** A port may carry a unit in brackets, using the SysML v2 unit names. Params carry units too, as in `Gain(k = 0.5 [W/K])`, and the compiler derives an output's unit from its inputs and params. Connected ports must have the same unit; the compiler never converts.
+
+**Calibration.** A `param` is a compile-time constant. Values tuned on hardware without a rebuild, such as gains or thresholds stored in flash, use a separate `calibration` declaration that the compiler keeps out of constant folding.
+
+## Composition
+
+A composite block instantiates other blocks and joins their ports with `connect` statements. A connection joins one port to one port: no expressions, no conversions. Arithmetic on signals happens in a block, such as `Difference` or `Gain` from the standard library, as in Simulink.
+
+```cadlo
+block HotendController {
+    period 50 ms
+
+    input temperature: F64 [K]
+    output heater: F64 [W]
+
+    block setpoint = Constant(value = 483.15 [K])
+    block error = Difference()
+    block pi = PI(kp = 2.0, ki = 0.1)
+    block limit = Saturate(lower = 0.0 [W], upper = 40.0 [W])
+
+    connect setpoint.y -> error.a
+    connect temperature -> error.b
+    connect error.y -> pi.error
+    connect pi.command -> limit.u
+    connect limit.y -> heater
+}
+```
+
+![HotendController as a block diagram, with the execution order the compiler derives](images/cadlo-block-diagram.svg)
+
+**Connection rules.**
+
+1. A source is an output of an inner block or an input of the enclosing block. A destination is an input of an inner block or an output of the enclosing block.
+2. Every destination has exactly one source. A source may feed several destinations.
+3. Connected ports have the same type, shape and unit. Ports can carry structs, connected whole; `Select` and `Bundle` blocks for fields come later.
+4. Every inner input and every enclosing output is connected. An unconnected inner output is allowed.
+
+**Execution order.** The compiler orders the inner blocks by their direct-feedthrough connections and breaks ties by declaration order, so the order is deterministic and shown in the editor. Composite blocks nest; the compiler flattens them before ordering.
+
+**Algebraic loops.** A cycle in which every block has direct feedthrough is an error that names the blocks in the cycle. A `UnitDelay`, or any block whose output depends only on its variables, breaks the loop.
+
+**Standard blocks.** A first set covers what the examples need: `Constant`, `Gain`, `Sum`, `Difference`, `Product`, `Saturate`, `UnitDelay`, `DiscreteIntegrator`, `RateLimit` and `Switch`. They use `u` for a single input, `a` and `b` for two, and `y` for the output, and take their unit from what they are connected to.
+
+## Time and rates
+
+The sample period is declared once, on a block, and everything else reads it. This applies the design of [#11](https://github.com/cadlo-lang/cadlo/issues/11) to blocks and gives the multi-rate work of [#9](https://github.com/cadlo-lang/cadlo/issues/9) its structure.
+
+- **Period.** `period 50 ms` declares a block's sample period as a `Duration` (signed 64-bit nanoseconds). A block without its own `period` runs at the period of the block that contains it. The top-level block must declare one.
+- **`dt` and `clock`.** Inside `step`, `dt` is the period in seconds as `F64`, and `clock` holds `tick`, `now` and `elapsed_ticks` as [#11](https://github.com/cadlo-lang/cadlo/issues/11) defines them. Both are read-only, so a gain or filter never repeats the period as a number. There is no wall clock: a block stays a deterministic function of its state, inputs and clock.
+- **Rates.** Every period in a block tree is an integer multiple of the fastest one, the base rate. Blocks at a slower rate run on the ticks where their period divides the base tick.
+- **Rate crossings.** A connection between ports at different rates is an error unless it passes through a `RateTransition` block. Slow to fast holds the last published value; fast to slow takes the value at the slow block's tick. The block's `initial` parameter gives the value before the first slow tick, so what each block sees at a shared tick is always defined.
+- **Runners.** The generated code exposes the base period and each rate. `cadlo run`, `cadlo test`, the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)) and Run42 step at the declared period, and Run42 rejects a communication step that differs from it.
+
+Event entry points, such as an interrupt on a Hall edge, are designed separately ([#9](https://github.com/cadlo-lang/cadlo/issues/9)). Supervisory events carry explicit order for ties, and a bounded event queue needs a declared overflow policy. Hardware adapters define how missing inputs, deadline misses, and execution errors are handled; timing and memory budgets are measured on the chosen target. The [controller subset](controller-subset.md) lists what the controller check enforces today.
+
+## Blocks with states
+
+A block can declare named states and guarded transitions instead of a single `step`. It keeps its params, inputs, outputs and variables, and connects like any block. A block with a `step` is the same thing with one state, `main`, so tick semantics, traces and lowering are shared by every block, and a block can grow into a supervisor without changing kind. Because states and transitions are syntax rather than code, the compiler can analyse them and draw them.
+
+```cadlo
+block HeaterSupervisor {
+    input enable: Bool
+    input sensor_ok: Bool
+    input temperature: F64 [K]
+    output allow_heat: Bool = false
+
+    initial Off
+
+    state Off {
+        entry { allow_heat = false }
+        transition -> Heating when enable
+    }
+    state Heating {
+        entry { allow_heat = true }
+        transition -> Off when not enable priority 1
+        transition -> Holding when temperature >= 481.15 [K] priority 2
+        transition -> Fault when after 90 s priority 3
+    }
+    state Holding {
+        transition -> Off when not enable
+    }
+    state Fault terminal {
+        entry { allow_heat = false }
+    }
+
+    transition * -> Fault when not sensor_ok or temperature > 553.15 [K]
+}
+```
+
+![HeaterSupervisor as a state diagram](images/cadlo-state-diagram.svg)
+
+**One tick.**
+
+1. Evaluate the `*` transitions, then those of the active state. Within a state, a lower priority number is evaluated first. Guards read inputs, params, variables and the time spent in the active state.
+2. Take at most one transition. Run the source state's `exit`, the transition's optional action, then the destination's `entry`.
+3. If no transition fires, run the active state's optional `during`.
+4. Publish the outputs. As in every block, an output holds its value until an action assigns it, starting from its declared initial value. The active state is also available as an enum output, `active`, for traces and for other blocks.
+
+`after 90 s` is true once the block has spent that long in the active state, counted in ticks. The duration must be a whole number of periods.
+
+**Static checks.**
+
+| Check | Result |
+| --- | --- |
+| A state cannot be reached from `initial` | Error |
+| In a block with several states, a state has no outgoing transition and is not marked `terminal` | Error |
+| Two guards in one state can both be true and have no `priority` | Error, with an input that makes both true when the compiler can find one |
+| The compiler cannot decide whether two guards overlap | Warning; add a `priority` to state the intent |
+| A guard is always false | Warning; the transition never fires |
+| An `after` duration is not a whole number of periods | Error |
+| An output is read before any action assigns it and has no initial value | Error |
+
+The compiler decides overlap for guards over Booleans, enums and comparisons of a variable with a constant, which covers most supervisory logic. Each transition has a stable identity, so a trace records which one fired, on which tick, and the guard values that selected it. States are flat: hierarchical states and parallel regions are not part of the language, and a supervisor restarts a subsystem through its own states rather than a reset mechanism.
+
+**Decision tables.** Typed decision tables compute a value from a snapshot. Start with a unique matching rule and an explicit fallback when the inputs are not covered. Declare precedence where overlaps are intentional. Check overlaps, gaps, and shadowed rows for finite domains or simple ranges the compiler can analyze. [Stateflow transitions](https://www.mathworks.com/help/stateflow/ug/transitions.html) · [DMN decision tables](https://www.omg.org/spec/DMN/1.4/PDF#page=85)
+
+## Numeric types
+
+An algorithm is written once over a numeric type parameter, and each application chooses the concrete type: `F64` on a PC, `F32` on a microcontroller with a floating-point unit, fixed point on one without.
+
+```cadlo
+block PI<T: Real> {
+    param kp: T
+    param ki: T
+    input error: T
+    output command: T
+    var integral: T = 0
+
+    step {
+        integral = integral + ki * error * dt
+        command = kp * error + integral
+    }
+}
+```
+
+**Generic algorithms.** `Real` is the set of operations an algorithm may use: arithmetic, comparisons, `abs`, `clamp` and conversion from compile-time constants. Functions and blocks take type parameters the same way. The compiler specializes each instance, such as `PI<F32>` or `PI<Fixed<I32, 16>>`, to plain code with no runtime cost. An algorithm that calls `sin` or `sqrt` needs a type that provides it, such as a CORDIC or table version for fixed point ([#8](https://github.com/cadlo-lang/cadlo/issues/8)).
+
+**Fixed point.** `Fixed<I32, 16>` is a 32-bit word with 16 fraction bits. The type carries what integer code usually hides:
+
+| Aspect | Rule |
+| --- | --- |
+| Overflow | Saturates by default; wrapping is requested explicitly |
+| Rounding | Set per type or per conversion |
+| Products | Exact: `Fixed<I32, 16>` × `Fixed<I32, 16>` gives a `Fixed<I64, 32>` intermediate, rescaled when assigned to a declared type; past 64 bits is a compile error |
+| Constants | Converted at compile time; the compiler reports the quantization error and rejects a value that does not fit |
+| Conversions | Explicit, as for every other numeric type |
+
+**Type map.** An algorithm names roles, and the top-level block or the build configuration binds them, so one source builds for every target:
+
+```cadlo
+block HotendController {
+    types {
+        Signal = Fixed<I16, 6>
+        Accumulator = Fixed<I32, 16>
+    }
+    block pi = PI<Signal>(kp = 2.0, ki = 0.1)
+}
+```
+
+**Proving the fixed-point version.**
+
+- **Comparison runs.** Cadlo already replays the same inputs through two backends. The same mechanism runs the `F64` instance beside the fixed-point one and reports the quantization error per signal.
+- **Ranges.** A port can declare its range, such as `input temperature: T [K] in 273.15..573.15`. The compiler then uses interval analysis to rule out overflow and suggest fraction bits. Without declared ranges, it can take observed ranges from a simulation trace.
+- **Requirements.** A closed-loop simulation checks the fixed-point build against the same requirements as the floating-point design.
+
+## Lowering
+
+Blocks compile to the controller contract, so the interpreter, the Rust backend, replay and Run42 all work with one generated pair of functions.
+
+1. **Flatten.** The compiler expands the block tree from the top-level block, resolves params, and checks every connection.
+2. **Collect.** One `State` record holds every instance's variables, each block's active state and time in state, and each slow rate's tick counter. `Inputs` and `Outputs` are the top-level block's ports.
+3. **Order.** The blocks are ordered as described under [Composition](#composition). A block at a slower rate runs inside a check on the base tick.
+4. **Emit.** The result is `init() -> State` and `step(State, Inputs, Clock) -> (State, Outputs)`, plus the base period, for both the interpreter and the Rust backend, and later the C backend ([#6](https://github.com/cadlo-lang/cadlo/issues/6)).
+
+**Host contract.** The top-level block is the entry point, selected as described under [Host entry points](#host-entry-points).
+
+**Names in traces.** Every port and variable keeps its path, such as `pi.integral` or `supervisor.active`. Traces, the debugger and the editor show the hierarchy as written, not the flattened record.
+
+**Run42.** The top-level block's ports are the controller interface. Their names and units are what the SysML v2 controller metadata maps to, and the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)) reports the block's ports, units and period so Run42 can check them against the model before a run. [#14](https://github.com/cadlo-lang/cadlo/issues/14) adds the reverse: generating a block's ports from a SysML v2 port definition.
+
+**Diagrams.** The editor draws the block diagram and each block's states from the checked block tree. The text stays the only source.
 
 ## Tests and debugging
 
 Use `cadlo test <source.cadlo>` to run a zero-argument `test() -> Test.Result` in the interpreter. Import `std.Test` and return `Test.Result.Pass`, `Test.Result.Fail(message)`, or their tick-aware forms `PassAt` and `FailAt`. `Test.expect_f64` compares a field with an absolute tolerance, and `Test.expect_bool` checks a Boolean field. Both include the tick, field, expected value and actual value when they fail. Add `--native` to compile and run the same test through the Rust backend, and `--offline` to have Cargo build it offline.
 
-Use `cadlo test` as the entry point for tests authored in Cadlo. Unit tests exercise typed functions and recorded inputs. Integration tests run a configured application or simulation, then assert on its outputs, states, and event times. A simulation manifest supplies the model, schedule, and wiring. A Cadlo test supplies the assertions. Report failures through the same command in the terminal, editor, and CI.
+Unit tests exercise typed functions, single blocks and recorded inputs. Integration tests run a configured application or simulation, then assert on its outputs, states, and event times. A simulation manifest supplies the model, schedule, and wiring. A Cadlo test supplies the assertions. Report failures through the same command in the terminal, editor, and CI.
 
 Backend parity replays the same inputs through the interpreter and native code. Compare states, flags, and transition ticks exactly. Numeric assertions specify tolerances when the contract permits variation. Closed-loop tests run each backend against a fresh plant and check system requirements independently.
 
 Treat trace data as evidence a developer can inspect. A run should identify its source, project and simulator inputs, time base, backend, and selected signals. Lead with the first failed assertion and open the trace at the failing tick. A source-level debugger and a replay viewer can share source identities and typed variable descriptions. [Trace and debugging design](tracing.md)
-
-## Implemented changes from the motor pilot
-
-The [thermal example](../examples/thermal/control.cadlo) and the [motor current loop](../examples/bldc/current_control.cadlo) use explicit state-in/state-out functions. The drive supervisor motivated named struct construction, typed modes and faults, and bounded storage.
-
-1. **Named record fields and focused updates.** `CurrentState(integral_d = 0.0, integral_q = 0.0)` identifies each value. The checker rejects missing, duplicate, and unknown fields. `update(previous, integral_q = next_q)` returns a new record with the other fields retained.
-2. **Enums and exhaustive matching.** Cadlo defines named variants such as `DriveMode.Running` and requires every variant in a `match … case … end` over that enum. The trace analyzer also uses payload variants for typed errors. Integer wire codes live at the replay adapters.
-3. **Fixed-size vectors and clock contracts.** A vector literal such as `[0, 0, 0, 0, 0, 0]` has a fixed length. Use `Vec{I64, 6}` to name this type, `values[1]` to read its first item, and `setindex(values, interval, slot)` to return a vector with one element replaced. The motor uses this for its rolling Hall period window. The active drive requires consecutive ticks and latches `DriveFault.MissedTick` on a gap. The standalone Hall estimator accepts sparse observations and evaluates the previous deadline before replacing the interval. A valid edge exactly at the deadline is accepted. A later one latches `DriveFault.StaleHall`.
-
-Optional annotations are still planned. The language changes are exercised by the thermal, fixed-speed, startup, and fault checks.
