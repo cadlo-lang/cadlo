@@ -65,7 +65,7 @@ Run42 runs a Cadlo controller from source, with no compiler installed, against i
 
 ## Out of scope
 
-These remain design notes, not roadmap items: a `cadlo sim` command with Rumoca or FMI plants, GPU and NPU targets ([targets](targets.md#workstations-gpu-and-npu)), a package registry ([packages](packages.md)) and a bundled plot viewer beyond trace export ([plotting](plotting.md)). Run42 provides physical co-simulation, and Cadlo writes traces that other tools plot.
+These remain design notes, not roadmap items: GPU and NPU targets ([targets](targets.md#workstations-gpu-and-npu)), a package registry ([packages](packages.md)) and a bundled plot viewer beyond trace export ([plotting](plotting.md)). Run42 provides physical co-simulation, and Cadlo writes traces that other tools plot.
 
 ## Measurements that drive the next design
 
