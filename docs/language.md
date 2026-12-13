@@ -21,7 +21,7 @@ Out of scope: continuous-time blocks (plants stay in the simulation layer), dyna
 | `main(args) -> exit_status` | Run an application or offline analysis tool. | Supply arguments, permitted I/O, and process lifetime. |
 | `init() -> State` and `step(State, Inputs) -> (State, Outputs)` | Run a sampled controller or supervisor. | Own the clock, sample typed inputs, apply outputs, and handle operational failures. |
 
-The compiler generates the controller pair from the top-level block (see [Lowering](#lowering)); `main` is an ordinary typed function. A simulator and a firmware image call the same controller. The standalone [trace analyzer](../examples/bldc/trace_summary.cadlo) and [BLDC controller](../examples/bldc/current_control.cadlo) exercise these contracts today. [Target adapters](targets.md) · [Simulation wiring](simulation.md)
+The compiler generates the controller pair from the top-level block (see [Lowering](#lowering)); `main` is an ordinary typed function. A simulator and a firmware image call the same controller. The standalone [trace analyzer](../examples/bldc/trace_summary.cadlo) and [BLDC controller](../examples/bldc/current_control.cadlo) exercise these contracts today. [Target adapters](targets.md)
 
 ## Syntax
 
@@ -119,19 +119,11 @@ module Control {
 
 ### Host entry points
 
-The top-level block of a controller is its entry point; `cadlo build --block HotendController` selects it. A `controller.host.toml` beside `controller.cadlo` can name the block, or the functions a host calls, so the replay CLI and the generated library use the same selection without command-line flags:
-
-```toml
-[entrypoints]
-block = "Drive.Controller"
-main = "Tools.summarize"
-```
-
-The compiler checks each target name and uses its typed interface in the generated code.
+Entry points are declared in the source, so there are no host configuration files. `export block HotendController` makes a block a controller that a host can run, and `export fn` makes a function callable from Rust or another host. An application in a package starts at `fn main` in `src/main.cadlo`. `cadlo build`, `cadlo test`, replay and the generated library find exported entry points by name; when a source exports more than one block, `--block` picks one. The package manifest, `Cadlo.toml`, holds package metadata, dependencies and build targets, never program logic or wiring.
 
 ### Standalone programs
 
-A hosted program defines `main(args: List<String>) -> I64`, or selects a function with that signature as its host `main`. The interpreter takes arguments after `--` in `cadlo run`. The generated executable takes its arguments directly. Return 0 for success or a status in the range 1 through 255. `cadlo check source.cadlo --no-std` rejects source that requires hosted types or operations.
+A hosted program defines `fn main(args: List<String>) -> I64`. The interpreter takes arguments after `--` in `cadlo run`. The generated executable takes its arguments directly. Return 0 for success or a status in the range 1 through 255. `cadlo check source.cadlo --no-std` rejects source that requires hosted types or operations.
 
 Application code can unpack tuples with `ok, value = parse(text)`. A loop `for i in first:last` evaluates its integer bounds once and visits the inclusive interval in ascending order. It executes zero times when the first bound exceeds the last. Payload variants such as `Error(I64, String)` carry typed values and bind them in a `match` arm. Loop variables and match bindings are local to their blocks. The [trace analyzer](../examples/bldc/trace_summary.cadlo) exercises these features together.
 
@@ -224,7 +216,7 @@ The sample period is declared once, on a block, and everything else reads it. Th
 - **`dt` and `clock`.** Inside `step`, `dt` is the period in seconds as `F64`, and `clock` holds `tick`, `now` and `elapsed_ticks` as [#11](https://github.com/cadlo-lang/cadlo/issues/11) defines them. Both are read-only, so a gain or filter never repeats the period as a number. There is no wall clock: a block stays a deterministic function of its state, inputs and clock.
 - **Rates.** Every period in a block tree is an integer multiple of the fastest one, the base rate. Blocks at a slower rate run on the ticks where their period divides the base tick.
 - **Rate crossings.** A connection between ports at different rates is an error unless it passes through a `RateTransition` block. Slow to fast holds the last published value; fast to slow takes the value at the slow block's tick. The block's `initial` parameter gives the value before the first slow tick, so what each block sees at a shared tick is always defined.
-- **Runners.** The generated code exposes the base period and each rate. `cadlo run`, `cadlo test`, the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)) and Run42 step at the declared period, and Run42 rejects a communication step that differs from it.
+- **Runners.** At each base tick a runner samples the inputs, calls the step once, writes the outputs and holds them until the next tick; a failed step is reported with its tick. The generated code exposes the base period and each rate. `cadlo run`, `cadlo test`, the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)) and Run42 step at the declared period, and Run42 rejects a communication step that differs from it.
 
 Event entry points, such as an interrupt on a Hall edge, are designed separately ([#9](https://github.com/cadlo-lang/cadlo/issues/9)). Supervisory events carry explicit order for ties, and a bounded event queue needs a declared overflow policy. Hardware adapters define how missing inputs, deadline misses, and execution errors are handled; timing and memory budgets are measured on the chosen target. The [controller subset](controller-subset.md) lists what the controller check enforces today.
 
@@ -359,7 +351,25 @@ Blocks compile to the controller contract, so the interpreter, the Rust backend,
 
 Use `cadlo test <source.cadlo>` to run a zero-argument `test() -> Test.Result` in the interpreter. Import `std.Test` and return `Test.Result.Pass`, `Test.Result.Fail(message)`, or their tick-aware forms `PassAt` and `FailAt`. `Test.expect_f64` compares a field with an absolute tolerance, and `Test.expect_bool` checks a Boolean field. Both include the tick, field, expected value and actual value when they fail. Add `--native` to compile and run the same test through the Rust backend, and `--offline` to have Cargo build it offline.
 
-Unit tests exercise typed functions, single blocks and recorded inputs. Integration tests run a configured application or simulation, then assert on its outputs, states, and event times. A simulation manifest supplies the model, schedule, and wiring. A Cadlo test supplies the assertions. Report failures through the same command in the terminal, editor, and CI.
+Unit tests exercise typed functions, single blocks and recorded inputs. Closed-loop tests are written in Cadlo as a test bench: a composite block that connects stimulus blocks, the controller and a plant simple enough to write as a block. The plant's outputs depend only on its variables, so the loop through the controller is not algebraic.
+
+```cadlo
+block HotendBench {
+    period 50 ms
+    output temperature: F64 [K]
+
+    block controller = HotendController()
+    block plant = ThermalMass(capacity = 18.0 [J/K], loss = 0.042 [W/K], ambient = 298.15 [K])
+
+    connect plant.temperature -> controller.temperature
+    connect controller.heater -> plant.power
+    connect plant.temperature -> temperature
+}
+```
+
+A `test()` function runs the bench for a number of ticks and asserts on its outputs, variables and transition ticks. Scenario inputs are standard blocks rather than configuration: `Step`, `Pulse`, `Ramp`, and `Schedule` for values that change at given ticks. Report failures through the same command in the terminal, editor, and CI.
+
+Physical plants in Modelica or FMI belong to Run42. It runs the same exported block, or the firmware built from it, through the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)), with the wiring taken from the SysML v2 model.
 
 Backend parity replays the same inputs through the interpreter and native code. Compare states, flags, and transition ticks exactly. Numeric assertions specify tolerances when the contract permits variation. Closed-loop tests run each backend against a fresh plant and check system requirements independently.
 
