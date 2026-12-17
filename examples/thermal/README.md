@@ -33,7 +33,7 @@ These are measurements of the small prototype. Package caching, a persistent REP
 
 ## Julia comparison
 
-The Cadlo and Julia versions have identical `step` bodies. Cadlo declares records with `record` and uses `F64`; Julia uses `struct` and `Float64`. The two replay commands check expected state and output values from the same CSV and print the same output rows.
+The Cadlo and Julia versions have identical `step` bodies. Cadlo and Julia both declare `struct` types; Cadlo spells the number type `F64` and Julia spells it `Float64`. The two replay commands check expected state and output values from the same CSV and print the same output rows.
 
 | Workload | Cadlo median / p95 | Julia median / p95 |
 | --- | ---: | ---: |

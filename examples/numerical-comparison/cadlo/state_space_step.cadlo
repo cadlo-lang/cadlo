@@ -1,6 +1,6 @@
-function state_space_step(A, b, x, u)
+fn state_space_step(A, b, x, u) {
     return A * x + b * u
-end
+}
 
 A = [1.0 0.1; 0.0 1.0]
 b = [0.005, 0.1]

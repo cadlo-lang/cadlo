@@ -6,61 +6,61 @@ const TICKS = 60
 const SETPOINT = 60.0
 const TOLERANCE = 1e-10
 
-struct LoopState
-    integral::F64
-    speed_rpm::F64
-end
+struct LoopState {
+    integral: F64
+    speed_rpm: F64
+}
 
-function init_loop() -> LoopState
+fn init_loop() -> LoopState {
     return LoopState(0.0, 0.0)
-end
+}
 
-function motor_controller(integral::F64, speed_rpm::F64) -> (F64, F64)
+fn motor_controller(integral: F64, speed_rpm: F64) -> (F64, F64) {
     config = Control.PI(0.02, 0.14, 0.1, 0.0, 1.0)
     return Control.pi_clamp(config, integral, SETPOINT - speed_rpm)
-end
+}
 
 # First-order DC motor model sampled every 100 ms.
-function plant_step(speed_rpm::F64, voltage_fraction::F64) -> F64
+fn plant_step(speed_rpm: F64, voltage_fraction: F64) -> F64 {
     return speed_rpm + 0.25 * (100.0 * voltage_fraction - speed_rpm)
-end
+}
 
-function tick(state::LoopState) -> (LoopState, F64)
+fn tick(state: LoopState) -> (LoopState, F64) {
     integral, voltage = motor_controller(state.integral, state.speed_rpm)
     return (LoopState(integral, plant_step(state.speed_rpm, voltage)), voltage)
-end
+}
 
-function main(args::List{String}) -> I64
-    if !Trace.header("speed_rpm", "voltage_fraction")
+fn main(args: List<String>) -> I64 {
+    if !Trace.header("speed_rpm", "voltage_fraction") {
         return 1
-    end
+    }
     state = init_loop()
-    for i in 1:TICKS
+    for i in 1:TICKS {
         next, voltage = tick(state)
-        if !Trace.row(i - 1, state.speed_rpm, voltage, next.speed_rpm)
+        if !Trace.row(i - 1, state.speed_rpm, voltage, next.speed_rpm) {
             return 1
-        end
+        }
         state = next
-    end
+    }
     return 0
-end
+}
 
-function test() -> Test.Result
+fn test() -> Test.Result {
     expected_speed = [25.0, 36.25, 47.375]
     expected_voltage = [1.0, 0.7, 0.8075]
     state = init_loop()
-    for i in 1:TICKS
+    for i in 1:TICKS {
         state, voltage = tick(state)
-        if i <= 3
-            if !Test.near(voltage, expected_voltage[i], TOLERANCE)
+        if i <= 3 {
+            if !Test.near(voltage, expected_voltage[i], TOLERANCE) {
                 return Test.expect_f64(i - 1, "voltage_fraction", voltage, expected_voltage[i], TOLERANCE)
-            elseif !Test.near(state.speed_rpm, expected_speed[i], TOLERANCE)
+            } else if !Test.near(state.speed_rpm, expected_speed[i], TOLERANCE) {
                 return Test.expect_f64(i - 1, "speed_rpm", state.speed_rpm, expected_speed[i], TOLERANCE)
-            end
-        end
-        if state.speed_rpm > SETPOINT + 0.5
+            }
+        }
+        if state.speed_rpm > SETPOINT + 0.5 {
             return Test.expect_f64(i - 1, "speed_rpm overshoot", state.speed_rpm, SETPOINT, 0.5)
-        end
-    end
+        }
+    }
     return Test.expect_f64(TICKS - 1, "final speed_rpm", state.speed_rpm, SETPOINT, 0.01)
-end
+}

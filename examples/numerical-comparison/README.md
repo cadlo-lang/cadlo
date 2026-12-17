@@ -11,7 +11,7 @@ These are two numerical control algorithms written against identical inputs. The
 
 Advance position and velocity by one 100 ms sample, assuming acceleration stays constant during the sample. With initial position 1.0, initial velocity 0.5, and acceleration 2.0, the next state is position **1.06** and velocity **0.70**. All three versions write the update as `A * x + b * u`. Cadlo and Julia use `[a, b]` for a vector. MATLAB uses `[a; b]` to construct a column vector.
 
-At this call Cadlo would infer a `Mat{F64, 2, 2}`, two `Vec{F64, 2}` values and an `F64` scalar. Its proposed checker would diagnose a dimension mismatch at the call before evaluating the function.
+At this call Cadlo would infer a `Mat<F64, 2, 2>`, two `Vec<F64, 2>` values and an `F64` scalar. Its proposed checker would diagnose a dimension mismatch at the call before evaluating the function.
 
 ## PI step with anti-windup
 

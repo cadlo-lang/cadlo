@@ -1,19 +1,19 @@
 import std.Io
 import std.Text
 
-module Trace
+module Trace {
     public header, row
 
-    function header(observation::String, command::String) -> Bool
+    fn header(observation: String, command: String) -> Bool {
         line = Text.concat("tick,", observation)
         line = Text.concat(Text.concat(line, ","), command)
         return Io.println(Text.concat(Text.concat(line, ",next_"), observation))
-    end
+    }
 
-    function row(tick::I64, observed::F64, command::F64, next::F64) -> Bool
+    fn row(tick: I64, observed: F64, command: F64, next: F64) -> Bool {
         line = Text.format_i64(tick)
         line = Text.concat(Text.concat(line, ","), Text.format_f64(observed))
         line = Text.concat(Text.concat(line, ","), Text.format_f64(command))
         return Io.println(Text.concat(Text.concat(line, ","), Text.format_f64(next)))
-    end
-end
+    }
+}

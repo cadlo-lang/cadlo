@@ -213,20 +213,27 @@ pub enum Binary {
     Div,
 }
 
+/// Tokens of the Cadlo lexer.
+///
+/// `Function`, `LegacyRecord`, `ElseIf`, `Case`, `End` and `TypeSep` belong to
+/// the 0.1 syntax. The lexer still produces them so the parser can report each
+/// 0.1 construct with its rewrite and `cadlo fmt --migrate` can rewrite it.
 #[derive(Clone, Copy, Debug)]
-enum Kind<'a> {
+pub(crate) enum Kind<'a> {
     Name(&'a str),
     Number(&'a str),
     String(&'a str),
     True,
     False,
     Record,
+    LegacyRecord,
     Import,
     Module,
     Public,
     Enum,
     Const,
     Export,
+    Fn,
     Function,
     Return,
     If,
@@ -247,22 +254,24 @@ enum Kind<'a> {
     LeftBrace,
     RightBrace,
     Comma,
+    Semicolon,
     Dot,
     TypeSep,
     Colon,
     Arrow,
+    FatArrow,
     Assign,
     Not,
     Op(Binary),
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Token<'a> {
-    kind: Kind<'a>,
-    span: Span,
+pub(crate) struct Token<'a> {
+    pub(crate) kind: Kind<'a>,
+    pub(crate) span: Span,
 }
 
-fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
+pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
     let mut tokens = Vec::new();
     let mut diagnostics = Vec::new();
     let mut cursor = 0;
@@ -289,13 +298,15 @@ fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                 match &source[start..cursor] {
                     "true" => Kind::True,
                     "false" => Kind::False,
-                    "struct" | "record" => Kind::Record,
+                    "struct" => Kind::Record,
+                    "record" => Kind::LegacyRecord,
                     "import" => Kind::Import,
                     "module" => Kind::Module,
                     "public" => Kind::Public,
                     "enum" => Kind::Enum,
                     "const" => Kind::Const,
                     "export" => Kind::Export,
+                    "fn" => Kind::Fn,
                     "function" => Kind::Function,
                     "return" => Kind::Return,
                     "if" => Kind::If,
@@ -362,6 +373,7 @@ fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                 let pair = match (ch, chars.next()) {
                     (':', Some(':')) => Some(Kind::TypeSep),
                     ('-', Some('>')) => Some(Kind::Arrow),
+                    ('=', Some('>')) => Some(Kind::FatArrow),
                     ('<', Some('=')) => Some(Kind::Op(Binary::Le)),
                     ('>', Some('=')) => Some(Kind::Op(Binary::Ge)),
                     ('=', Some('=')) => Some(Kind::Op(Binary::Eq)),
@@ -382,6 +394,7 @@ fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                         '{' => Kind::LeftBrace,
                         '}' => Kind::RightBrace,
                         ',' => Kind::Comma,
+                        ';' => Kind::Semicolon,
                         ':' => Kind::Colon,
                         '.' => Kind::Dot,
                         '=' => Kind::Assign,
@@ -421,6 +434,15 @@ fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
 
 pub fn parse(source: &str, offset: usize) -> Result<File, Vec<Diagnostic>> {
     let (mut tokens, mut diagnostics) = lex(source);
+    let legacy = crate::migrate::legacy_diagnostics(source, &tokens);
+    if !legacy.is_empty() {
+        diagnostics.extend(legacy);
+        for diagnostic in &mut diagnostics {
+            diagnostic.span.start += offset;
+            diagnostic.span.end += offset;
+        }
+        return Err(diagnostics);
+    }
     for token in &mut tokens {
         token.span.start += offset;
         token.span.end += offset;
@@ -503,12 +525,41 @@ impl<'a> Parser<'a> {
         while self.eat(Kind::Newline) {}
     }
 
-    fn line_end(&mut self) -> Parsed<()> {
-        if !self.at(Kind::Eof) {
-            self.expect(Kind::Newline, "a newline")?;
-            self.lines();
+    fn at_op(&self, op: Binary) -> bool {
+        matches!(self.token().kind, Kind::Op(found) if discriminant(&found) == discriminant(&op))
+    }
+
+    fn eat_op(&mut self, op: Binary) -> bool {
+        if !self.at_op(op) {
+            return false;
         }
-        Ok(())
+        self.take();
+        true
+    }
+
+    /// End of a statement or declaration: a newline or `;`. A closing brace or
+    /// the end of the file also ends the last one in a body.
+    fn line_end(&mut self) -> Parsed<()> {
+        if self.eat(Kind::Semicolon) || self.at(Kind::Newline) {
+            self.lines();
+            Ok(())
+        } else if self.at(Kind::Eof) || self.at(Kind::RightBrace) {
+            Ok(())
+        } else {
+            Err(self.expected("a newline or ';'"))
+        }
+    }
+
+    /// Separator between struct fields, enum variants and match arms.
+    fn separator(&mut self) -> Parsed<()> {
+        if self.eat(Kind::Comma) || self.at(Kind::Newline) {
+            self.lines();
+            Ok(())
+        } else if self.at(Kind::RightBrace) {
+            Ok(())
+        } else {
+            Err(self.expected("',' or a newline"))
+        }
     }
 
     fn file(mut self) -> Result<File, Vec<Diagnostic>> {
@@ -531,7 +582,7 @@ impl<'a> Parser<'a> {
         mut file: Option<(&mut Vec<Module>, &mut Vec<Import>)>,
     ) {
         self.lines();
-        while !(self.at(Kind::Eof) || (file.is_none() && self.at(Kind::End))) {
+        while !(self.at(Kind::Eof) || (file.is_none() && self.at(Kind::RightBrace))) {
             let start = self.cursor;
             let declaration = if self.at(Kind::Module) || self.at(Kind::Import) {
                 if let Some((modules, imports)) = file.as_mut() {
@@ -549,14 +600,13 @@ impl<'a> Parser<'a> {
                 self.enum_decl().map(|item| scope.enums.push(item))
             } else if self.eat(Kind::Const) {
                 self.constant().map(|item| scope.constants.push(item))
-            } else if self.at(Kind::Export) || self.at(Kind::Function) {
+            } else if self.at(Kind::Export) || self.at(Kind::Fn) {
                 self.function()
                     .map(|function| scope.functions.push(function))
             } else if file.is_none() && self.eat(Kind::Public) {
                 self.public_names().map(|names| scope.public.extend(names))
             } else {
-                Err(self
-                    .expected("a declaration (import, module, struct, enum, const, or function)"))
+                Err(self.expected("a declaration (import, module, struct, enum, const, or fn)"))
             };
             if let Err(error) = declaration {
                 self.diagnostics.push(error);
@@ -565,7 +615,7 @@ impl<'a> Parser<'a> {
                 }
                 while !(self.at(Kind::Eof)
                     || self.declaration_start()
-                    || (file.is_none() && self.at(Kind::End)))
+                    || (file.is_none() && self.at(Kind::RightBrace)))
                 {
                     self.take();
                 }
@@ -577,10 +627,10 @@ impl<'a> Parser<'a> {
     fn module(&mut self) -> Parsed<Module> {
         self.take();
         let name = self.name()?;
-        self.line_end()?;
+        self.expect(Kind::LeftBrace, "'{' after the module name")?;
         let mut scope = Scope::default();
         self.declarations(&mut scope, None);
-        self.expect(Kind::End, "'end' to close the module")?;
+        self.expect(Kind::RightBrace, "'}' to close the module")?;
         self.line_end()?;
         Ok(Module { name, scope })
     }
@@ -620,7 +670,7 @@ impl<'a> Parser<'a> {
             Kind::Record,
             Kind::Enum,
             Kind::Const,
-            Kind::Function,
+            Kind::Fn,
             Kind::Export,
         ]
         .into_iter()
@@ -630,11 +680,12 @@ impl<'a> Parser<'a> {
     fn record(&mut self) -> Parsed<Record> {
         self.take();
         let name = self.name()?;
-        self.line_end()?;
+        self.expect(Kind::LeftBrace, "'{' after the struct name")?;
+        self.lines();
         let mut fields = Vec::new();
-        while !self.at(Kind::End) {
+        while !self.at(Kind::RightBrace) {
             fields.push(self.typed_name()?);
-            self.line_end()?;
+            self.separator()?;
         }
         self.take();
         self.line_end()?;
@@ -644,9 +695,10 @@ impl<'a> Parser<'a> {
     fn enum_decl(&mut self) -> Parsed<Enum> {
         self.take();
         let name = self.name()?;
-        self.line_end()?;
+        self.expect(Kind::LeftBrace, "'{' after the enum name")?;
+        self.lines();
         let mut variants = Vec::new();
-        while !self.at(Kind::End) {
+        while !self.at(Kind::RightBrace) {
             let variant = self.name()?;
             let fields = if self.eat(Kind::Open) {
                 self.list(Kind::Close, "')'", Self::ty)?
@@ -654,7 +706,7 @@ impl<'a> Parser<'a> {
                 Vec::new()
             };
             variants.push((variant, fields));
-            self.line_end()?;
+            self.separator()?;
         }
         self.take();
         self.line_end()?;
@@ -678,7 +730,7 @@ impl<'a> Parser<'a> {
 
     fn typed_name(&mut self) -> Parsed<(Name, TypeRef)> {
         let name = self.name()?;
-        self.expect(Kind::TypeSep, "'::' and a type")?;
+        self.expect(Kind::Colon, "':' and a type")?;
         Ok((name, self.ty()?))
     }
 
@@ -686,12 +738,14 @@ impl<'a> Parser<'a> {
         self.nested(|parser| {
             if !parser.eat(Kind::Open) {
                 let name = parser.qualified_name()?;
-                if name.text == "List" && parser.eat(Kind::LeftBrace) {
+                if name.text == "List" && parser.eat_op(Binary::Lt) {
                     let item = parser.ty()?;
-                    parser.expect(Kind::RightBrace, "'}' after the list type")?;
+                    if !parser.eat_op(Binary::Gt) {
+                        return Err(parser.expected("'>' after the list type"));
+                    }
                     return Ok(TypeRef::List(Box::new(item)));
                 }
-                if name.text != "Vec" || !parser.eat(Kind::LeftBrace) {
+                if name.text != "Vec" || !parser.eat_op(Binary::Lt) {
                     return Ok(TypeRef::Named(name));
                 }
                 let item = parser.ty()?;
@@ -711,7 +765,9 @@ impl<'a> Parser<'a> {
                             "expected a positive fixed vector length",
                         )
                     })?;
-                parser.expect(Kind::RightBrace, "'}' after the vector type")?;
+                if !parser.eat_op(Binary::Gt) {
+                    return Err(parser.expected("'>' after the vector type"));
+                }
                 return Ok(TypeRef::Vector(Box::new(item), length));
             }
             let items = parser.list(Kind::Close, "')'", Self::ty)?;
@@ -721,15 +777,15 @@ impl<'a> Parser<'a> {
 
     fn function(&mut self) -> Parsed<Function> {
         let exported = self.eat(Kind::Export);
-        self.expect(Kind::Function, "'function'")?;
+        self.expect(Kind::Fn, "'fn'")?;
         let name = self.name()?;
         self.expect(Kind::Open, "'('")?;
         let parameters = self.list(Kind::Close, "')'", Self::typed_name)?;
         self.expect(Kind::Arrow, "'->' and a return type")?;
         let result = self.ty()?;
-        self.line_end()?;
+        self.expect(Kind::LeftBrace, "'{' to open the function body")?;
         let body = self.block();
-        self.expect(Kind::End, "'end' to close the function")?;
+        self.expect(Kind::RightBrace, "'}' to close the function")?;
         self.line_end()?;
         Ok(Function {
             name,
@@ -761,14 +817,13 @@ impl<'a> Parser<'a> {
     }
 
     fn block_end(&self) -> bool {
-        self.declaration_start()
-            || [Kind::End, Kind::Else, Kind::ElseIf, Kind::Case, Kind::Eof]
-                .into_iter()
-                .any(|kind| self.at(kind))
+        self.declaration_start() || self.at(Kind::RightBrace) || self.at(Kind::Eof)
     }
 
+    /// Statements up to the closing brace, which the caller consumes.
     fn block(&mut self) -> Vec<Stmt> {
         let mut statements = Vec::new();
+        self.lines();
         while !self.block_end() {
             match self.statement() {
                 Ok(statement) => statements.push(statement),
@@ -821,9 +876,9 @@ impl<'a> Parser<'a> {
         let first = self.expr(0)?;
         self.expect(Kind::Colon, "':' in an inclusive range")?;
         let last = self.expr(0)?;
-        self.line_end()?;
+        self.expect(Kind::LeftBrace, "'{' to open the loop body")?;
         let body = self.block();
-        self.expect(Kind::End, "'end' to close the for block")?;
+        self.expect(Kind::RightBrace, "'}' to close the for block")?;
         self.line_end()?;
         Ok(Stmt::For {
             index,
@@ -835,21 +890,23 @@ impl<'a> Parser<'a> {
 
     fn if_statement(&mut self) -> Parsed<Stmt> {
         let mut branches = Vec::new();
+        let mut otherwise = Vec::new();
         loop {
             let condition = self.expr(0)?;
-            self.line_end()?;
+            self.expect(Kind::LeftBrace, "'{' after the condition")?;
             branches.push((condition, self.block()));
-            if !self.eat(Kind::ElseIf) {
+            self.expect(Kind::RightBrace, "'}' to close the if block")?;
+            if !self.eat(Kind::Else) {
                 break;
             }
+            if self.eat(Kind::If) {
+                continue;
+            }
+            self.expect(Kind::LeftBrace, "'{' or 'if' after 'else'")?;
+            otherwise = self.block();
+            self.expect(Kind::RightBrace, "'}' to close the else block")?;
+            break;
         }
-        let otherwise = if self.eat(Kind::Else) {
-            self.line_end()?;
-            self.block()
-        } else {
-            Vec::new()
-        };
-        self.expect(Kind::End, "'end' to close the if block")?;
         self.line_end()?;
         Ok(Stmt::If {
             branches,
@@ -859,9 +916,10 @@ impl<'a> Parser<'a> {
 
     fn match_statement(&mut self) -> Parsed<Stmt> {
         let value = self.expr(0)?;
-        self.line_end()?;
+        self.expect(Kind::LeftBrace, "'{' after the matched value")?;
+        self.lines();
         let mut arms = Vec::new();
-        while self.eat(Kind::Case) {
+        while !self.at(Kind::RightBrace) {
             let mut ty = self.name()?;
             self.expect(Kind::Dot, "'.' in an enum variant")?;
             let mut variant = self.name()?;
@@ -874,15 +932,31 @@ impl<'a> Parser<'a> {
             } else {
                 Vec::new()
             };
-            self.line_end()?;
+            self.expect(Kind::FatArrow, "'=>' after the pattern")?;
+            let body = if self.eat(Kind::LeftBrace) {
+                let body = self.block();
+                self.expect(Kind::RightBrace, "'}' to close the match arm")?;
+                body
+            } else {
+                // A single statement on the arm's line, which ends the arm.
+                let statement = self.nested(Self::statement)?;
+                arms.push(MatchArm {
+                    ty,
+                    variant,
+                    bindings,
+                    body: vec![statement],
+                });
+                continue;
+            };
             arms.push(MatchArm {
                 ty,
                 variant,
                 bindings,
-                body: self.block(),
+                body,
             });
+            self.separator()?;
         }
-        self.expect(Kind::End, "'end' to close the match")?;
+        self.take();
         self.line_end()?;
         Ok(Stmt::Match { value, arms })
     }

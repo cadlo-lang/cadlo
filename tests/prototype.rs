@@ -85,9 +85,9 @@ fn standard_control_blocks_match_analytic_traces_in_both_backends() {
 fn cadlo_test_reports_the_same_verdict_in_both_backends() {
     let scratch = Scratch::new();
     let source = r#"import std.Test
-function test() -> Test.Result
+fn test() -> Test.Result {
     return Test.expect_f64(3, "speed", 4.0, EXPECTED, 0.01)
-end
+}
 "#;
     let passing = scratch.write("pass.cadlo", &source.replace("EXPECTED", "4.005"));
     let failing = scratch.write("fail.cadlo", &source.replace("EXPECTED", "5.0"));
@@ -222,26 +222,26 @@ fn controller_subset_accepts_shipped_controllers_and_static_loops() {
         r#"import std.Io
 const EXTRA = 1
 
-enum Mode
+enum Mode {
     Stopped
     Tracking(I64)
-end
+}
 
-export function init() -> Mode
+export fn init() -> Mode {
     return Mode.Stopped
-end
+}
 
-export function step(previous::Mode, values::Vec{I64, 2}) -> (Mode, I64)
+export fn step(previous: Mode, values: Vec<I64, 2>) -> (Mode, I64) {
     sum = 0
-    for i in 1:(length(values) + EXTRA - 1)
+    for i in 1:(length(values) + EXTRA - 1) {
         sum = sum + values[i]
-    end
+    }
     return (Mode.Tracking(sum), sum)
-end
+}
 
-function log_result() -> Bool
+fn log_result() -> Bool {
     return Io.println("host-only helper")
-end
+}
 "#,
     );
     success(cadlo().arg("check").arg(&path).arg("--controller"));
@@ -262,7 +262,7 @@ fn controller_subset_checks_the_entry_point_contract() {
         );
     assert!(message.contains("missing controller entry point 'missing'"));
 
-    let source = SOURCE.replace("init()", "init(initial::Bool)");
+    let source = SOURCE.replace("init()", "init(initial: Bool)");
     scratch.write("controller.cadlo", &source);
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("controller 'init' must take no arguments"));
@@ -287,18 +287,18 @@ fn controller_subset_rejects_host_types_and_operations() {
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("excludes the host operation 'print_line'"));
 
-    for host_type in ["String", "List{I64}", "CsvTable"] {
+    for host_type in ["String", "List<I64>", "CsvTable"] {
         let source = format!(
-            "struct Nested\n    items::{host_type}\nend\n{}",
+            "struct Nested {{\n    items: {host_type}\n}}\n{}",
             SOURCE.replace(
-                "    sensor_ok::Bool",
-                "    sensor_ok::Bool\n    nested::Nested"
+                "    sensor_ok: Bool",
+                "    sensor_ok: Bool\n    nested: Nested"
             )
         );
         scratch.write("controller.cadlo", &source);
         success(cadlo().arg("check").arg(&path));
         let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
-        let name = host_type.split('{').next().unwrap();
+        let name = host_type.split('<').next().unwrap();
         assert!(message.contains(&format!("excludes the host type {name}")));
     }
 
@@ -319,16 +319,16 @@ fn controller_subset_rejects_dynamic_loop_bounds_across_imports() {
         "    Helper.repeat(3)\n    if !input.sensor_ok",
     );
     let path = scratch.write("controller.cadlo", &format!("import Helper\n{source}"));
-    let helper = r#"module Helper
+    let helper = r#"module Helper {
 public repeat
-function repeat(n::I64) -> I64
+fn repeat(n: I64) -> I64 {
     sum = 0
-    for i in BOUNDS
+    for i in BOUNDS {
         sum = sum + i
-    end
+    }
     return sum
-end
-end
+}
+}
 "#;
     for bounds in ["1:n", "n:1", "1:(9223372036854775807 + 1)"] {
         scratch.write("Helper.cadlo", &helper.replace("BOUNDS", bounds));
@@ -492,13 +492,13 @@ fn timing_distinguishes_a_late_edge_from_a_missed_drive_tick() {
 #[test]
 fn checks_named_fields_enum_cases_and_fixed_indexes() {
     let scratch = Scratch::new();
-    let record = "record Pair\n    a::I64\n    b::I64\nend\n";
+    let record = "struct Pair {\n    a: I64\n    b: I64\n}\n";
     for (expression, expected) in [
         ("Pair(a = 1)", "missing field 'b'"),
         ("Pair(a = 1, a = 2)", "duplicate field 'a'"),
         ("Pair(a = 1, c = 2)", "unknown field 'c'"),
     ] {
-        let source = format!("{record}function make() -> Pair\n    return {expression}\nend\n");
+        let source = format!("{record}fn make() -> Pair {{\n    return {expression}\n}}\n");
         let path = scratch.write("invalid.cadlo", &source);
         let message = failure(cadlo().arg("check").arg(path));
         assert!(message.contains(expected), "{message}");
@@ -506,9 +506,9 @@ fn checks_named_fields_enum_cases_and_fixed_indexes() {
 
     let path = scratch.write(
         "invalid.cadlo",
-        "enum Mode\n    Off\n    On\nend\n\
-        function pick(mode::Mode) -> I64\n    match mode\n    case Mode.Off\n\
-        return 0\n    end\nend\n",
+        "enum Mode {\n    Off\n    On\n}\n\
+        fn pick(mode: Mode) -> I64 {\n    match mode {\n        Mode.Off => {\n\
+        return 0\n        }\n    }\n}\n",
     );
     let message = failure(cadlo().arg("check").arg(path));
     assert!(
@@ -518,7 +518,7 @@ fn checks_named_fields_enum_cases_and_fixed_indexes() {
 
     let path = scratch.write(
         "invalid.cadlo",
-        "function pick() -> I64\n    return [1, 2][0]\nend\n",
+        "fn pick() -> I64 {\n    return [1, 2][0]\n}\n",
     );
     let message = failure(cadlo().arg("check").arg(path));
     assert!(message.contains("vector index must be in 1:2"), "{message}");
@@ -565,46 +565,48 @@ fn generated_tests(crate_dir: &Scratch, source: &str, library: &str) {
 fn module_names_resolve_in_checking_and_generated_rust() {
     let scratch = Scratch::new();
     let source = r#"
-module Hall
+module Hall {
     public Sample, Mode, OFFSET, step
 
-    struct Sample
-        tick::I64
-    end
+    struct Sample {
+        tick: I64
+    }
 
-    enum Mode
+    enum Mode {
         Ready
         Waiting
-    end
+    }
 
     const OFFSET = 2
 
-    function adjust(tick::I64) -> I64
+    fn adjust(tick: I64) -> I64 {
         return tick + OFFSET
-    end
+    }
 
-    function step(sample::Sample) -> I64
+    fn step(sample: Sample) -> I64 {
         return Hall.adjust(sample.tick)
-    end
-end
+    }
+}
 
-module Speed
+module Speed {
     public step
 
-    function step(tick::I64) -> I64
+    fn step(tick: I64) -> I64 {
         return tick + Hall.OFFSET
-    end
-end
+    }
+}
 
-export function run() -> I64
+export fn run() -> I64 {
     sample = Hall.Sample(tick = 3)
-    match Hall.Mode.Ready
-    case Hall.Mode.Ready
-        return Speed.step(Hall.step(sample))
-    case Hall.Mode.Waiting
-        return 0
-    end
-end
+    match Hall.Mode.Ready {
+        Hall.Mode.Ready => {
+            return Speed.step(Hall.step(sample))
+        }
+        Hall.Mode.Waiting => {
+            return 0
+        }
+    }
+}
 "#;
     let path = scratch.write("modules.cadlo", source);
     scratch.write(
@@ -658,20 +660,20 @@ fn imports_local_packages_and_the_bundled_standard_library() {
     scratch.write(
         "shared filters/src/lib.cadlo",
         "import std.Math\n\
-         module Filter\n\
+         module Filter {\n\
              public bounded\n\
-             function bounded(value::F64) -> F64\n\
+             fn bounded(value: F64) -> F64 {\n\
                  return Math.clamp(value, 0.0, 100.0)\n\
-             end\n\
-         end\n",
+             }\n\
+         }\n",
     );
     let helper = "import shared_filters.Filter\n\
-                  module Thresholds\n\
+                  module Thresholds {\n\
                       public low\n\
-                      function low() -> F64\n\
+                      fn low() -> F64 {\n\
                           return Filter.bounded(19.0)\n\
-                      end\n\
-                  end\n";
+                      }\n\
+                  }\n";
     scratch.write("app/src/Thresholds.cadlo", helper);
     let source = format!(
         "import std.Math\nimport Thresholds\n{}",
@@ -710,15 +712,15 @@ fn rejects_import_cycles_and_private_names_across_files() {
     let scratch = Scratch::new();
     let entry = scratch.write(
         "main.cadlo",
-        "import Local\nfunction run() -> I64\n    return Local.hidden()\nend\n",
+        "import Local\nfn run() -> I64 {\n    return Local.hidden()\n}\n",
     );
-    let local = "module Local\nfunction hidden() -> I64\n    return 1\nend\nend\n";
+    let local = "module Local {\nfn hidden() -> I64 {\n    return 1\n}\n}\n";
     scratch.write("Local.cadlo", local);
     let message = failure(cadlo().arg("check").arg(&entry));
     assert!(message.contains("'Local.hidden' is private"), "{message}");
 
     scratch.write("Local.cadlo", &format!("import Other\n{local}"));
-    scratch.write("Other.cadlo", "import Local\nmodule Other\nend\n");
+    scratch.write("Other.cadlo", "import Local\nmodule Other {\n}\n");
     let message = failure(cadlo().arg("check").arg(&entry));
     assert!(
         message.contains("import cycle:")
@@ -731,10 +733,9 @@ fn rejects_import_cycles_and_private_names_across_files() {
 #[test]
 fn host_configuration_selects_qualified_replay_entrypoints() {
     let scratch = Scratch::new();
-    let (records, functions) = SOURCE.split_once("export function init").unwrap();
-    let functions = format!("function initialize{functions}")
-        .replace("export function step", "function advance");
-    let source = format!("{records}module Heat\n{functions}\nend\n");
+    let (records, functions) = SOURCE.split_once("export fn init").unwrap();
+    let functions = format!("fn initialize{functions}").replace("export fn step", "fn advance");
+    let source = format!("{records}module Heat {{\n{functions}\n}}\n");
     let path = scratch.write("control.cadlo", &source);
     let config = "[entrypoints]\ninit = \"Heat.initialize\"\nstep = \"Heat.advance\"\n";
     scratch.write("control.host.toml", config);
@@ -828,7 +829,7 @@ fn plots_csv_offline_as_html_and_svg() {
 #[test]
 fn hosted_math_requires_one_f64_argument() {
     let scratch = Scratch::new();
-    let source = "export function example() -> F64\n    return sqrt(true)\nend\n";
+    let source = "export fn example() -> F64 {\n    return sqrt(true)\n}\n";
     let path = scratch.write("math.cadlo", source);
     let message = failure(cadlo().arg("check").arg(&path));
     assert!(
@@ -871,8 +872,8 @@ fn reports_source_locations_for_type_and_field_errors() {
 #[test]
 fn recovers_at_a_later_declaration_after_syntax_errors() {
     let scratch = Scratch::new();
-    let source = "function first() -> Bool\n    return\n\n\
-                  function second() -> Bool\n    return (\nend\n";
+    let source = "fn first() -> Bool {\n    return\n\n\
+                  fn second() -> Bool {\n    return (\n}\n";
     let path = scratch.write("incomplete.cadlo", source);
     let message = failure(cadlo().arg("check").arg(path));
     assert!(
@@ -880,7 +881,7 @@ fn recovers_at_a_later_declaration_after_syntax_errors() {
         "{message}"
     );
     assert!(
-        message.contains(":4:1: error[E0002]: expected 'end'"),
+        message.contains(":4:1: error[E0002]: expected '}' to close the function"),
         "{message}"
     );
     assert!(

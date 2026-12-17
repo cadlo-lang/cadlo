@@ -9,12 +9,12 @@ Run the following commands from that directory. The commands show the Linux exec
 Open `examples/closed-loop/ThermalController.cadlo` and replace its `step` function with the following code.
 
 ```text
-function step(previous::State, input::Input) -> (State, F64)
+fn step(previous: State, input: Input) -> (State, F64) {
     error = input.setpoint_c - input.temperature_c
     gains = Control.PI(0.12, 0.02, 1.0, 0.0, 1.0)
     integral, heater = Control.pi_clamp(gains, previous.integral, error)
     return (State(integral), heater)
-end
+}
 ```
 
 The PI loop runs once a second. Its integral is stored in the returned state, and its heater command is limited to the range 0 to 1.

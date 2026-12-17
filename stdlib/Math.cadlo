@@ -1,14 +1,14 @@
-module Math
+module Math {
     public clamp
 
     # Clamp to an inclusive interval. The caller supplies lower <= upper.
     # Preserve the input if neither comparison is true, including NaN and signed zero.
-    function clamp(value::F64, lower::F64, upper::F64) -> F64
-        if value < lower
+    fn clamp(value: F64, lower: F64, upper: F64) -> F64 {
+        if value < lower {
             return lower
-        elseif value > upper
+        } else if value > upper {
             return upper
-        end
+        }
         return value
-    end
-end
+    }
+}
