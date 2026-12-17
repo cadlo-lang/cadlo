@@ -82,7 +82,7 @@ Cadlo is useful on its own: unit tests and closed-loop tests against plants writ
 
 These documents describe the language and its direction. Most of them go beyond what 0.1 implements.
 
-- [Language design](docs/language.md): contracts, numerics, state machines, decision tables and testing.
+- [Language design](docs/language.md): blocks, composition, states, time, numeric types, contracts and testing.
 - [Controller subset v1](docs/controller-subset.md): the periodic controller contract that 0.1 checks.
 - [Standard library](docs/standard-library.md) and [packages](docs/packages.md).
 - [Compiler and execution](docs/compiler.md) and [startup and library reuse](docs/startup.md).
