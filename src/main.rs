@@ -5,6 +5,7 @@ mod bldc;
 mod current_io;
 mod current_vectors;
 mod drive_io;
+mod fmt_cli;
 mod hall_io;
 mod host_cli;
 mod plot;
@@ -24,6 +25,7 @@ Usage:
   cadlo run <source.cadlo> [-- <application-argument>...]
   cadlo build <source.cadlo> --output <executable> [--offline]
   cadlo test <source.cadlo> [--native [--offline]]
+  cadlo fmt --migrate <source.cadlo|directory>...
   cadlo run <source.cadlo> --trace <thermal-trace.csv>
   cadlo run <source.cadlo> --current-vectors <current-vectors.csv>
   cadlo run <source.cadlo> --current-stdio
@@ -69,6 +71,7 @@ fn dispatch(mut args: Vec<String>) -> Result<ExitCode, String> {
 fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
     match args {
         [command, options @ ..] if command == "plot" => plot::run(options, stdout),
+        [command, options @ ..] if command == "fmt" => fmt_cli::run(options, stdout),
         [command, source, options @ ..] if command == "test" => {
             test_cli::run(source, options, stdout)
         }

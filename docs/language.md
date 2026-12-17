@@ -42,6 +42,10 @@ The numerical notation follows Julia and MATLAB, because that is where the famil
 
 `fn` and `x: T` make parameters, block ports and struct fields read the same way. Type parameters use angle brackets because braces open bodies.
 
+A match arm reads `Type.Variant(bindings) => { ... }`, and an arm that is a single statement can drop its braces: `Mode.Off => return 0`. Struct fields and enum variants are separated by newlines or commas, and `else` follows the closing brace of its `if` on the same line. A body can sit on one line, as in `if a { return 1 } else { return 2 }`, and `;` separates statements there: `{ sum = 0; sum = sum + 1 }`.
+
+**Migrating from 0.1.** Cadlo 0.1 closed bodies with `end` and wrote `function`, `x::T`, `Vec{F64, 3}`, `elseif`, `case` and `record`. The parser reports each of those, on its own line, with the line as it should read. `cadlo fmt --migrate <file|directory>...` rewrites sources in place, re-indents match arms, and leaves sources that already use the current syntax untouched, so running it twice changes nothing. The old words stay reserved, so a stale source gets a rewrite hint instead of a confusing parse error.
+
 When a feature has an equivalent in Julia, start from Julia's spelling and behaviour for numerics: indexing, ranges, array literals and elementwise operators. Deviate when a difference makes types or shapes easier to check, keeps allocation visible, or gives deployment a clearer contract, and document each difference with a short example. Cadlo specializes calls on statically determined types and shapes; Julia-style method dispatch is outside the language. [Julia functions](https://docs.julialang.org/en/v1/manual/functions/) · [Julia arrays](https://docs.julialang.org/en/v1/manual/arrays/)
 
 ## What Cadlo shares with Rust

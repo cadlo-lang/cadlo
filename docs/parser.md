@@ -13,11 +13,11 @@ Cadlo has a small initial grammar and needs useful diagnostics during incomplete
 ## Source and editor behavior
 
 - Preserve newlines and whether tokens are separated by whitespace. Keep comments and trivia available alongside the tree for a future formatter. Use UTF-8 byte ranges internally and let the language server convert them to the editor's position encoding.
-- On a malformed statement, emit a diagnostic and an error node, then synchronize at a statement boundary, `elseif`, `else`, or `end` in the current block. Preserve enclosing delimiters for their owning parser. Each recovery must consume input or return to its caller.
+- On a malformed statement, emit a diagnostic and an error node, then synchronize at a statement boundary or the closing `}` of the current block. Preserve enclosing delimiters for their owning parser. Each recovery must consume input or return to its caller.
 - Return partial syntax and diagnostics to the editor. Only valid syntax reaches the normal execution pipeline. Begin by reparsing the edited file and measure before designing an incremental parser.
 
 ## First scope
 
-1. Parse the [thermal controller](../examples/thermal/control.cadlo). Cover `record`, exported and ordinary functions, annotations, calls, field access, assignments, `if … elseif … else … end`, and tuple returns.
-2. Verify AST shape and source spans for representative expressions, plus recovery on an incomplete condition, a missing closing parenthesis, and a missing `end`. Include a later declaration that still parses after a recoverable error.
+1. Parse the [thermal controller](../examples/thermal/control.cadlo). Cover `struct`, exported and ordinary functions, annotations, calls, field access, assignments, `if … else if … else { … }`, and tuple returns.
+2. Verify AST shape and source spans for representative expressions, plus recovery on an incomplete condition, a missing closing parenthesis, and a missing `}`. Include a later declaration that still parses after a recoverable error.
 3. Grow into the [numerical examples](../examples/numerical-comparison/README.md). Define and test how line breaks and spaces separate entries in matrix literals, how decimal points interact with dotted operators, and how range syntax differs from a type annotation. Keep behavior aligned with Julia for the supported subset and document deliberate differences. [Julia array literals](https://docs.julialang.org/en/v1/manual/arrays/)

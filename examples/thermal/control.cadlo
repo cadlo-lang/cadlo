@@ -1,25 +1,25 @@
-record State
-    heating::Bool
-end
+struct State {
+    heating: Bool
+}
 
-record Input
-    temperature_c::F64
-    sensor_ok::Bool
-end
+struct Input {
+    temperature_c: F64
+    sensor_ok: Bool
+}
 
-export function init() -> State
+export fn init() -> State {
     return State(false)
-end
+}
 
-export function step(previous::State, input::Input) -> (State, Bool)
-    if !input.sensor_ok
+export fn step(previous: State, input: Input) -> (State, Bool) {
+    if !input.sensor_ok {
         heating = false
-    elseif input.temperature_c <= 19.0
+    } else if input.temperature_c <= 19.0 {
         heating = true
-    elseif input.temperature_c >= 21.0
+    } else if input.temperature_c >= 21.0 {
         heating = false
-    else
+    } else {
         heating = previous.heating
-    end
+    }
     return (State(heating), heating)
-end
+}

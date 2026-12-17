@@ -1,29 +1,29 @@
-module Text
+module Text {
     public Number, parse_f64, format_f64, format_i64, concat
 
-    enum Number
+    enum Number {
         Value(F64)
         Invalid
-    end
+    }
 
-    function parse_f64(text::String) -> Number
+    fn parse_f64(text: String) -> Number {
         ok, value = __host_parse_number(text)
-        if ok
+        if ok {
             return Number.Value(value)
-        end
+        }
         return Number.Invalid
-    end
+    }
 
-    function format_f64(value::F64) -> String
+    fn format_f64(value: F64) -> String {
         return __host_format_number(value)
-    end
+    }
 
-    function format_i64(value::I64) -> String
+    fn format_i64(value: I64) -> String {
         return __host_format_integer(value)
-    end
+    }
 
     # Returns owned text. This operation can grow a heap buffer.
-    function concat(left::String, right::String) -> String
+    fn concat(left: String, right: String) -> String {
         return __host_concat(left, right)
-    end
-end
+    }
+}

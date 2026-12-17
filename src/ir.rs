@@ -359,8 +359,8 @@ impl Program {
             Type::CsvTable => "CsvTable".into(),
             Type::Record(index) => display_name(&self.records[*index].name).into(),
             Type::Enum(index) => display_name(&self.enums[*index].name).into(),
-            Type::Vector(item, size) => format!("Vec{{{}, {size}}}", self.type_name(item)),
-            Type::List(item) => format!("List{{{}}}", self.type_name(item)),
+            Type::Vector(item, size) => format!("Vec<{}, {size}>", self.type_name(item)),
+            Type::List(item) => format!("List<{}>", self.type_name(item)),
             Type::Tuple(items) => {
                 let mut out = items
                     .iter()

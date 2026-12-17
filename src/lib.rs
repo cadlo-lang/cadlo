@@ -4,6 +4,7 @@
 mod eval;
 mod host_runtime;
 mod ir;
+mod migrate;
 mod project;
 mod rust_emit;
 mod syntax;
@@ -12,6 +13,7 @@ mod testing;
 pub use eval::Value;
 pub use host_runtime::CsvTable;
 pub use ir::{Enum, Function, Program, Record, Type};
+pub use migrate::migrate_source;
 pub use testing::TestVerdict;
 
 use std::fs;
@@ -36,7 +38,7 @@ impl Program {
 
     /// Find and check the hosted program's conventional entry point.
     pub fn application_entrypoint(&self) -> Result<usize, String> {
-        const SIGNATURE: &str = "application requires function main(args::List{String}) -> I64";
+        const SIGNATURE: &str = "application requires fn main(args: List<String>) -> I64";
         let index = self
             .entrypoint("main")
             .or_else(|| self.function_index("main"))
