@@ -1,6 +1,7 @@
 import std.Math
+import std.Time
 
-const CURRENT_PERIOD_S = 0.0001
+period 100 us
 const SPEED_PERIOD_TICKS = 10
 const SPEED_RAMP_STEP_RPM = 1.5
 const STARTUP_TIMEOUT_TICKS = 5000
@@ -46,8 +47,8 @@ fn current_step(state: CurrentState, input: CurrentInput) -> CurrentOutput {
     error_d = input.target_d - i_d
     error_q = input.target_q - i_q
 
-    integral_d = state.integral_d + ki * CURRENT_PERIOD_S * error_d
-    integral_q = state.integral_q + ki * CURRENT_PERIOD_S * error_q
+    integral_d = state.integral_d + ki * Time.seconds(PERIOD) * error_d
+    integral_q = state.integral_q + ki * Time.seconds(PERIOD) * error_q
     v_d = kp * error_d + integral_d
     v_q = kp * error_q + integral_q
 
@@ -228,7 +229,6 @@ struct DriveState {
 }
 
 struct DriveInput {
-    tick: I64
     hall_code: I64
     start: Bool
     reset: Bool
@@ -324,7 +324,7 @@ fn update_speed(previous: SpeedState, tick: I64, target_rpm: F64, measurement: F
                       q_reference = Math.clamp(p + integral, 0.0, 3.0), measured_rpm = measurement)
 }
 
-fn drive_step(previous: DriveState, input: DriveInput) -> (DriveState, DriveStatus) {
+fn drive_step(previous: DriveState, input: DriveInput, clock: Time.Clock) -> (DriveState, DriveStatus) {
     if input.reset {
         disabled = drive_init()
         return (disabled, stopped_status(disabled))
@@ -337,15 +337,15 @@ fn drive_step(previous: DriveState, input: DriveInput) -> (DriveState, DriveStat
                 return (previous, stopped_status(previous))
             }
             mode = DriveMode.Starting
-            start_tick = input.tick
+            start_tick = clock.tick
         }
         DriveMode.Starting => {
-            if input.tick != previous.last_tick + 1 {
+            if clock.elapsed_ticks != 1 || clock.tick != previous.last_tick + 1 {
                 return drive_fault(DriveFault.MissedTick)
             }
         }
         DriveMode.Running => {
-            if input.tick != previous.last_tick + 1 {
+            if clock.elapsed_ticks != 1 || clock.tick != previous.last_tick + 1 {
                 return drive_fault(DriveFault.MissedTick)
             }
         }
@@ -356,7 +356,7 @@ fn drive_step(previous: DriveState, input: DriveInput) -> (DriveState, DriveStat
     if !input.currents_valid {
         return drive_fault(DriveFault.InvalidCurrent)
     }
-    hall_sample = Hall.Sample(tick = input.tick, code = input.hall_code, reset = false)
+    hall_sample = Hall.Sample(tick = clock.tick, code = input.hall_code, reset = false)
     hall = Hall.step(previous.hall, hall_sample)
     if hall.state.fault != DriveFault.Clear {
         return drive_fault(hall.state.fault)
@@ -376,7 +376,7 @@ fn drive_step(previous: DriveState, input: DriveInput) -> (DriveState, DriveStat
     updated = false
     applied_q = old_speed.q_reference
     if mode == DriveMode.Starting {
-        ticks = input.tick - start_tick
+        ticks = clock.tick - start_tick
         applied_q = 0.004 * F64(ticks)
         if applied_q > 2.0 {
             applied_q = 2.0
@@ -384,16 +384,16 @@ fn drive_step(previous: DriveState, input: DriveInput) -> (DriveState, DriveStat
         speed = update(speed, q_reference = applied_q)
         if hall.ready && rpm >= 150.0 {
             # At handoff the speed error is zero and the PI inherits the current reference.
-            speed = update(speed, next_tick = input.tick + SPEED_PERIOD_TICKS,
+            speed = update(speed, next_tick = clock.tick + SPEED_PERIOD_TICKS,
                            ramp_rpm = rpm, integral = applied_q)
             mode = DriveMode.Running
             updated = true
         } else if ticks >= STARTUP_TIMEOUT_TICKS {
             return drive_fault(DriveFault.StartupTimeout)
         }
-    } else if input.tick >= old_speed.next_tick {
+    } else if clock.tick >= old_speed.next_tick {
         # This tick's current loop consumes the previously published reference.
-        speed = update_speed(old_speed, input.tick, input.target_rpm, rpm)
+        speed = update_speed(old_speed, clock.tick, input.target_rpm, rpm)
         updated = true
     }
 
@@ -407,7 +407,7 @@ fn drive_step(previous: DriveState, input: DriveInput) -> (DriveState, DriveStat
     )
     actual = current_step(previous.current, current_input)
     current = CurrentState(actual.next_integral_d, actual.next_integral_q)
-    next = update(previous, mode = mode, start_tick = start_tick, last_tick = input.tick,
+    next = update(previous, mode = mode, start_tick = start_tick, last_tick = clock.tick,
                   hall = hall.state, periods = periods, speed = speed, current = current)
     status = DriveStatus(
         mode = mode, fault = DriveFault.Clear, angle_rad = angle, measured_rpm = rpm,

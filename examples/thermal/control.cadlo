@@ -1,3 +1,5 @@
+period 1 s
+
 struct State {
     heating: Bool
 }

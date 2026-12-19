@@ -7,6 +7,8 @@ pub enum Value {
     Bool(bool),
     I64(i64),
     F64(f64),
+    Duration(i64),
+    Instant(i64),
     String(String),
     Csv(CsvTable),
     Record(Vec<Value>),
@@ -85,11 +87,31 @@ impl Program {
         Ok(self.evaluate_checked(function, arguments))
     }
 
+    /// Build the clock value for one controller tick.
+    pub fn clock(&self, tick: i64, elapsed_ticks: i64) -> Result<Value, String> {
+        let period = self
+            .period()
+            .ok_or("controller requires a period declaration, such as `period 1 s`")?;
+        if self.clock_record().is_none() {
+            return Err("controller clock requires import std.Time".into());
+        }
+        let now = tick
+            .checked_mul(period)
+            .ok_or("controller clock overflowed Instant")?;
+        Ok(Value::Record(vec![
+            Value::I64(tick),
+            Value::Instant(now),
+            Value::I64(elapsed_ticks),
+        ]))
+    }
+
     fn value_matches(&self, value: &Value, ty: &Type) -> bool {
         match (value, ty) {
             (Value::Bool(_), Type::Bool)
             | (Value::I64(_), Type::I64)
             | (Value::F64(_), Type::F64)
+            | (Value::Duration(_), Type::Duration)
+            | (Value::Instant(_), Type::Instant)
             | (Value::String(_), Type::String)
             | (Value::Csv(_), Type::CsvTable) => true,
             (Value::List(items), Type::List(item)) => {
@@ -208,6 +230,11 @@ impl Program {
             ExprKind::Bool(value) => Value::Bool(*value),
             ExprKind::I64(value) => Value::I64(*value),
             ExprKind::F64(value) => Value::F64(*value),
+            ExprKind::Duration(value) => Value::Duration(*value),
+            ExprKind::Nanoseconds(value) => match self.evaluate_expr(value, locals) {
+                Value::Duration(ns) => Value::I64(ns),
+                _ => unreachable!("checked Duration"),
+            },
             ExprKind::String(value) => Value::String(value.clone()),
             ExprKind::Tuple(items) => Value::Tuple(
                 items
@@ -300,6 +327,12 @@ impl Program {
                     Unary::Neg if matches!(value, Value::I64(_)) => {
                         Value::I64(value.integer().checked_neg().expect("Cadlo I64 overflow"))
                     }
+                    Unary::Neg if matches!(value, Value::Duration(_)) => {
+                        let Value::Duration(ns) = value else {
+                            unreachable!("checked Duration")
+                        };
+                        Value::Duration(ns.checked_neg().expect("Cadlo Duration overflow"))
+                    }
                     Unary::Neg => Value::F64(-value.number()),
                 }
             }
@@ -351,6 +384,48 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
             Binary::Eq => Value::Bool(left == right),
             Binary::Ne => Value::Bool(left != right),
             _ => unreachable!("checked string comparison"),
+        };
+    }
+    if let (Value::Duration(left), Value::Duration(right)) = (&left, &right) {
+        return match op {
+            Binary::Eq => Value::Bool(left == right),
+            Binary::Ne => Value::Bool(left != right),
+            Binary::Lt => Value::Bool(left < right),
+            Binary::Le => Value::Bool(left <= right),
+            Binary::Gt => Value::Bool(left > right),
+            Binary::Ge => Value::Bool(left >= right),
+            Binary::Add => {
+                Value::Duration(left.checked_add(*right).expect("Cadlo Duration overflow"))
+            }
+            Binary::Sub => {
+                Value::Duration(left.checked_sub(*right).expect("Cadlo Duration overflow"))
+            }
+            _ => unreachable!("checked Duration operation"),
+        };
+    }
+    if let (Value::Instant(left), Value::Instant(right)) = (&left, &right) {
+        return match op {
+            Binary::Eq => Value::Bool(left == right),
+            Binary::Ne => Value::Bool(left != right),
+            Binary::Lt => Value::Bool(left < right),
+            Binary::Le => Value::Bool(left <= right),
+            Binary::Gt => Value::Bool(left > right),
+            Binary::Ge => Value::Bool(left >= right),
+            Binary::Sub => {
+                Value::Duration(left.checked_sub(*right).expect("Cadlo Instant overflow"))
+            }
+            _ => unreachable!("checked Instant operation"),
+        };
+    }
+    if let (Value::Instant(left), Value::Duration(right)) = (&left, &right) {
+        return match op {
+            Binary::Add => {
+                Value::Instant(left.checked_add(*right).expect("Cadlo Instant overflow"))
+            }
+            Binary::Sub => {
+                Value::Instant(left.checked_sub(*right).expect("Cadlo Instant overflow"))
+            }
+            _ => unreachable!("checked Instant operation"),
         };
     }
     if let (Value::I64(left), Value::I64(right)) = (&left, &right) {

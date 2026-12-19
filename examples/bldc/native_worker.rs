@@ -18,7 +18,6 @@ fn main() -> Result<(), String> {
             let (next, status) = cadlo_generated_current::drive_step(
                 state,
                 cadlo_generated_current::DriveInput {
-                    tick: sample.tick,
                     hall_code: sample.hall_code,
                     start: sample.start,
                     reset: sample.reset,
@@ -26,6 +25,13 @@ fn main() -> Result<(), String> {
                     i_a: sample.i_a,
                     i_b: sample.i_b,
                     target_rpm: sample.target_rpm,
+                },
+                cadlo_generated_current::Clock {
+                    tick: sample.tick,
+                    now: cadlo_generated_current::Instant(
+                        sample.tick * cadlo_generated_current::PERIOD_NS,
+                    ),
+                    elapsed_ticks: sample.elapsed_ticks,
                 },
             );
             state = next;

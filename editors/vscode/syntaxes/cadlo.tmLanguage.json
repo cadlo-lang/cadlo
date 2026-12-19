@@ -33,10 +33,10 @@
       }
     },
     { "name": "keyword.control.cadlo", "match": "\\b(?:return|if|else|for|in|match)\\b" },
-    { "name": "keyword.other.cadlo", "match": "\\b(?:import|public|export|const)\\b" },
-    { "name": "storage.type.cadlo", "match": "\\b(?:Bool|I64|F64|String|CsvTable|Vec|List)\\b" },
+    { "name": "keyword.other.cadlo", "match": "\\b(?:import|public|export|const|period)\\b" },
+    { "name": "storage.type.cadlo", "match": "\\b(?:Bool|I64|F64|Duration|Instant|String|CsvTable|Vec|List)\\b" },
     { "name": "constant.language.boolean.cadlo", "match": "\\b(?:true|false)\\b" },
-    { "name": "constant.numeric.cadlo", "match": "\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\\b" },
+    { "name": "constant.numeric.cadlo", "match": "\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?:\\s*(?:ns|us|ms|s))?\\b" },
     { "name": "keyword.operator.cadlo", "match": "->|=>|==|!=|<=|>=|&&|\\|\\||[=!<>+*/:-]" }
   ]
 }

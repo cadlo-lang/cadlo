@@ -42,6 +42,28 @@ pub fn emit(program: &Program) -> String {
         emitter.output.push_str(include_str!("host_runtime.rs"));
         emitter.output.push_str("}\n");
     }
+    if program_uses_time(program) {
+        emitter.output.push_str(
+            "\n#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]\n\
+             pub struct Duration(pub ::core::primitive::i64);\n\
+             \n#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]\n\
+             pub struct Instant(pub ::core::primitive::i64);\n",
+        );
+    }
+    if let Some(period) = program.period() {
+        writeln!(
+            emitter.output,
+            "\npub const PERIOD_NS: ::core::primitive::i64 = {period};"
+        )
+        .unwrap();
+    }
+    if program.clock_record().is_some() {
+        emitter.output.push_str("pub type Clock = ");
+        emitter.output.push_str(&name(
+            &program.records()[program.clock_record().unwrap()].name,
+        ));
+        emitter.output.push_str(";\n");
+    }
     for item in &program.enums {
         emitter.allow_namespaced_type(&item.name);
         writeln!(
@@ -182,6 +204,8 @@ impl Emitter<'_> {
             Type::Bool => "::core::primitive::bool".into(),
             Type::I64 => "::core::primitive::i64".into(),
             Type::F64 => "::core::primitive::f64".into(),
+            Type::Duration => "Duration".into(),
+            Type::Instant => "Instant".into(),
             Type::String => "::std::string::String".into(),
             Type::CsvTable => "__cadlo_host::CsvTable".into(),
             Type::Record(index) => name(&self.program.records[*index].name),
@@ -304,6 +328,8 @@ impl Emitter<'_> {
             ExprKind::I64(i64::MIN) => "::core::primitive::i64::MIN".into(),
             ExprKind::I64(value) => format!("{value}_i64"),
             ExprKind::F64(value) => format!("{value:?}_f64"),
+            ExprKind::Duration(value) => format!("Duration({value}_i64)"),
+            ExprKind::Nanoseconds(value) => format!("{}.0", self.operand(value)),
             ExprKind::String(value) => format!("::std::string::String::from({value:?})"),
             ExprKind::Tuple(items) => tuple(items.iter().map(|item| self.expr(item)).collect()),
             ExprKind::Vector(items) => {
@@ -375,6 +401,12 @@ impl Emitter<'_> {
                     self.operand(value)
                 )
             }
+            ExprKind::Unary(Unary::Neg, value) if value.ty == Type::Duration => {
+                format!(
+                    "Duration({}.0.checked_neg().expect(\"Cadlo Duration overflow\"))",
+                    self.operand(value)
+                )
+            }
             ExprKind::Unary(op, value) => {
                 let text = match op {
                     Unary::Not => "!",
@@ -383,6 +415,15 @@ impl Emitter<'_> {
                 format!("{text}{}", self.operand(value))
             }
             ExprKind::Binary(op, left, right) => {
+                if matches!(left.ty, Type::Duration | Type::Instant) {
+                    return time_binary(
+                        *op,
+                        &left.ty,
+                        &right.ty,
+                        &self.operand(left),
+                        &self.expr(right),
+                    );
+                }
                 if left.ty == Type::I64 {
                     let method = match op {
                         Binary::Add => Some("checked_add"),
@@ -460,6 +501,49 @@ impl Emitter<'_> {
 
 fn vector_index(index: &str) -> String {
     format!("<usize as ::core::convert::TryFrom<i64>>::try_from({index}).ok().and_then(|index| index.checked_sub(1)).expect(\"Cadlo vector index out of bounds\")")
+}
+
+fn program_uses_time(program: &Program) -> bool {
+    program.period().is_some()
+        || program.records().iter().any(|record| {
+            record
+                .fields
+                .iter()
+                .any(|(_, ty)| matches!(ty, Type::Duration | Type::Instant))
+        })
+        || program.functions().iter().any(|function| {
+            function
+                .parameters
+                .iter()
+                .chain(std::iter::once(&function.result))
+                .any(|ty| matches!(ty, Type::Duration | Type::Instant))
+        })
+}
+
+fn time_binary(op: Binary, left_ty: &Type, right_ty: &Type, left: &str, right: &str) -> String {
+    let compare = match op {
+        Binary::Eq => Some("=="),
+        Binary::Ne => Some("!="),
+        Binary::Lt => Some("<"),
+        Binary::Le => Some("<="),
+        Binary::Gt => Some(">"),
+        Binary::Ge => Some(">="),
+        _ => None,
+    };
+    if let Some(compare) = compare {
+        return format!("{left} {compare} {right}");
+    }
+    let method = match op {
+        Binary::Add => "checked_add",
+        Binary::Sub => "checked_sub",
+        _ => unreachable!("checked time operation"),
+    };
+    let result = match (left_ty, right_ty, op) {
+        (Type::Instant, Type::Instant, Binary::Sub) => "Duration",
+        (Type::Instant, _, _) => "Instant",
+        _ => "Duration",
+    };
+    format!("{result}({left}.0.{method}({right}.0).expect(\"Cadlo time overflow\"))")
 }
 
 fn tuple(items: Vec<String>) -> String {

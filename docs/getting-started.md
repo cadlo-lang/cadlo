@@ -11,7 +11,7 @@ Open `examples/closed-loop/ThermalController.cadlo` and replace its `step` funct
 ```text
 fn step(previous: State, input: Input) -> (State, F64) {
     error = input.setpoint_c - input.temperature_c
-    gains = Control.PI(0.12, 0.02, 1.0, 0.0, 1.0)
+    gains = Control.PI(0.12, 0.02, Time.seconds(PERIOD), 0.0, 1.0)
     integral, heater = Control.pi_clamp(gains, previous.integral, error)
     return (State(integral), heater)
 }

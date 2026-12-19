@@ -89,6 +89,12 @@ impl Program {
             program
                 .check_controller(init, step)
                 .map_err(|error| project.render(error.clone()))?;
+            if program.period().is_none() {
+                return Err(format!(
+                    "{}: controller requires a period declaration, such as `period 1 s`",
+                    path.display()
+                ));
+            }
         }
         Ok(program)
     }
