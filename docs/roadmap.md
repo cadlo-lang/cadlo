@@ -54,13 +54,16 @@ Run42 runs a Cadlo controller from source, with no compiler installed, against i
 3. Generated `no_std` Rust and C built into firmware that runs on an emulated microcontroller, so one algorithm is tested both idealised and as the firmware that ships.
 4. Embedded-compatible maths, with numerical checks against the hosted implementation.
 
+### 5 · Blocks
+
+Controllers are composed from blocks with typed ports, declared time, states and numeric types, and the compiler checks what it can before the firmware runs. Delivered: the braces syntax with `cadlo fmt --migrate` for 0.1 sources, a declared sample period and optional clock, blocks with `connect` and `export ... every`, named states with transitions and static checks, generic numeric type parameters with type maps, fixed-point types with saturating arithmetic and `cadlo compare` against an `F64` run, calibration values kept out of generated step code, and port ranges with interval analysis for overflow and fraction bits. Still open: test declarations and assertions over a run, entry points and test benches in source instead of TOML files, and block and state diagrams in the editor. The design is in [language](language.md#blocks).
+
 ### Later conditions for embedded adoption
 
 - No heap use and bounded execution time, checked by the compiler.
 - Generated C close to MISRA C, with documented deviations.
-- Fixed-point arithmetic for microcontrollers without a floating-point unit: bit-accurate, with explicit word length, fraction length, overflow and rounding, so the interpreter, Rust and C compute identically.
-- FPGAs through high-level synthesis from the generated C (for example Vitis HLS or Bambu), once fixed point exists. A Cadlo program on the processor of an SoC FPGA already works through the C backend. Cadlo will not generate VHDL or Verilog directly. Verifying FPGA designs needs HDL co-simulation, which is outside Run42's microcontroller emulation.
-- Mode logic as state machines in Cadlo, for the logic that ships in firmware.
+- Fixed-point arithmetic in the C backend. The language has it (see Blocks above) with explicit word length, fraction length, saturation and rounding; the C backend must compute it identically to the interpreter and Rust.
+- FPGAs through high-level synthesis from the generated C (for example Vitis HLS or Bambu), now that fixed point exists. A Cadlo program on the processor of an SoC FPGA already works through the C backend. Cadlo will not generate VHDL or Verilog directly. Verifying FPGA designs needs HDL co-simulation, which is outside Run42's microcontroller emulation.
 - Language server: diagnostics for unsaved edits, hover, go to definition and completion.
 
 ## Out of scope
