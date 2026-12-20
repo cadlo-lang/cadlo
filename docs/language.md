@@ -375,7 +375,7 @@ block HotendController {
 **Proving the fixed-point version.**
 
 - **Comparison runs.** Cadlo already replays the same inputs through two backends. The same mechanism runs the `F64` instance beside the fixed-point one and reports the quantization error per signal.
-- **Ranges.** A port can declare its range, such as `input temperature: T [K] in 273.15..573.15`. The compiler then uses interval analysis to rule out overflow and suggest fraction bits. Without declared ranges, it can take observed ranges from a simulation trace.
+- **Ranges.** A port can declare its range, such as `input temperature: T [K] in 273.15..573.15`. The compiler then uses interval analysis to rule out overflow and suggest fraction bits. Without declared ranges, it can take observed ranges from a simulation trace. `cadlo check <source> --controller` reports a possible overflow with the block and signal, or prints that there is none. `--word I32` suggests a fraction-bit count per signal, and `--trace` fills missing declarations from a recorded run.
 - **Requirements.** A closed-loop simulation checks the fixed-point build against the same requirements as the floating-point design.
 
 ## Lowering

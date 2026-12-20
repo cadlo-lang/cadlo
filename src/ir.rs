@@ -31,6 +31,8 @@ pub struct Program {
     pub(crate) trace_names: Vec<String>,
     pub(crate) warnings: Vec<String>,
     pub(crate) calibration: Option<CalibrationRuntime>,
+    pub(crate) ranges: Option<crate::ranges::Block>,
+    pub(crate) range_report: Option<crate::ranges::Report>,
 }
 
 pub(crate) struct CalibrationRuntime {
@@ -708,6 +710,8 @@ pub fn check(
             .map(|warning| project.render(warning.clone()))
             .collect(),
         calibration: None,
+        ranges: lowered.ranges,
+        range_report: None,
     };
 
     let mut scopes = Scopes::new();

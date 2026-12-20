@@ -182,6 +182,7 @@ pub struct Port {
     pub name: Name,
     pub ty: TypeRef,
     pub unit: Option<UnitAnn>,
+    pub range: Option<(Expr, Expr)>,
     pub default: Option<Expr>,
 }
 
@@ -1029,6 +1030,16 @@ impl<'a> Parser<'a> {
         self.expect(Kind::Colon, "':' and a type")?;
         let ty = self.ty()?;
         let unit = self.unit_ann()?;
+        let range = if self.at(Kind::In) {
+            self.take();
+            let low = self.expr(0)?;
+            self.expect(Kind::Dot, "'.'")?;
+            self.expect(Kind::Dot, "'..' in a port range, such as `in 0.0..1.0`")?;
+            let high = self.expr(0)?;
+            Some((low, high))
+        } else {
+            None
+        };
         let default = if allow_default && self.eat(Kind::Assign) {
             Some(self.expr(0)?)
         } else {
@@ -1039,6 +1050,7 @@ impl<'a> Parser<'a> {
             name,
             ty,
             unit,
+            range,
             default,
         })
     }
@@ -1643,7 +1655,13 @@ impl<'a> Parser<'a> {
     fn expression(&mut self, min_precedence: u8) -> Parsed<Expr> {
         let mut left = self.prefix()?;
         loop {
-            if self.eat(Kind::Dot) {
+            if self.at(Kind::Dot)
+                && !matches!(
+                    self.tokens.get(self.cursor + 1).map(|token| token.kind),
+                    Some(Kind::Dot)
+                )
+            {
+                self.take();
                 let field = self.name()?;
                 let span = Span {
                     start: left.span.start,

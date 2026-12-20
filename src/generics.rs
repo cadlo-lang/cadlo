@@ -328,6 +328,10 @@ fn subst_block(block: &mut Block, map: &BTreeMap<String, TypeRef>) {
         .chain(&mut block.vars)
     {
         subst_type(&mut port.ty, map);
+        if let Some((low, high)) = &mut port.range {
+            subst_expr(low, map);
+            subst_expr(high, map);
+        }
         if let Some(default) = &mut port.default {
             subst_expr(default, map);
         }

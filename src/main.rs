@@ -23,7 +23,7 @@ use std::{env, fs, process::ExitCode};
 const USAGE: &str = "\
 Usage:
   cadlo check <source.cadlo> [--no-std]
-  cadlo check <source.cadlo> --controller [<init-entry> <step-entry>] [--block <name>]
+  cadlo check <source.cadlo> --controller [<init-entry> <step-entry>] [--block <name>] [--trace <csv>] [--word I16|I32|I64]
   cadlo run <source.cadlo> [-- <application-argument>...]
   cadlo build <source.cadlo> --output <executable> [--offline]
   cadlo test <source.cadlo> [--native [--offline]] [--calibration <name=value>]
@@ -79,44 +79,7 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
         [command, source, options @ ..] if command == "test" => {
             test_cli::run(source, options, stdout)
         }
-        [command, source, options @ ..] if command == "check" => {
-            let (controller_entries, block) = match options {
-                [] => (None, None),
-                [flag] if flag == "--no-std" => (None, None),
-                [flag] if flag == "--controller" => (Some(("init", "step")), None),
-                [flag, block_flag, name] if flag == "--controller" && block_flag == "--block" => {
-                    (Some(("init", "step")), Some(name.as_str()))
-                }
-                [flag, init, step, block_flag, name]
-                    if flag == "--controller" && block_flag == "--block" =>
-                {
-                    (Some((init.as_str(), step.as_str())), Some(name.as_str()))
-                }
-                [flag, init, step] if flag == "--controller" => {
-                    (Some((init.as_str(), step.as_str())), None)
-                }
-                _ => return Err(USAGE.to_string()),
-            };
-            let program = match controller_entries {
-                Some((init, step)) => Program::load_controller_block(source, init, step, block)?,
-                None => Program::load(source)?,
-            };
-            if options == ["--no-std"] && program.requires_host() {
-                return Err(format!(
-                    "{source}: source uses host-only types or operations"
-                ));
-            }
-            for warning in program.warnings() {
-                eprint!("{warning}");
-            }
-            writeln!(
-                stdout,
-                "Checked {source} ({} records, {} functions)",
-                program.records().len(),
-                program.functions().len()
-            )
-            .map_err(|error| error.to_string())
-        }
+        [command, source, options @ ..] if command == "check" => check_cli(source, options, stdout),
         [command, source, flag, output, options @ ..]
             if command == "build"
                 && flag == "--output"
@@ -192,4 +155,101 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
 
 fn read(path: &str) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))
+}
+
+fn check_cli(source: &str, options: &[String], stdout: &mut impl Write) -> Result<(), String> {
+    let mut no_std = false;
+    let mut controller = false;
+    let mut init = "init";
+    let mut step = "step";
+    let mut block = None;
+    let mut trace = None;
+    let mut word = None;
+    let mut index = 0;
+    while index < options.len() {
+        match options[index].as_str() {
+            "--no-std" => {
+                no_std = true;
+                index += 1;
+            }
+            "--controller" => {
+                controller = true;
+                index += 1;
+                if index + 1 < options.len()
+                    && !options[index].starts_with('-')
+                    && !options[index + 1].starts_with('-')
+                {
+                    init = options[index].as_str();
+                    step = options[index + 1].as_str();
+                    index += 2;
+                }
+            }
+            "--block" => {
+                block = Some(
+                    options
+                        .get(index + 1)
+                        .ok_or("--block needs a name")?
+                        .as_str(),
+                );
+                index += 2;
+            }
+            "--trace" => {
+                trace = Some(
+                    options
+                        .get(index + 1)
+                        .ok_or("--trace needs a CSV path")?
+                        .as_str(),
+                );
+                index += 2;
+            }
+            "--word" => {
+                word = Some(
+                    options
+                        .get(index + 1)
+                        .ok_or("--word needs I16, I32, or I64")?
+                        .as_str(),
+                );
+                index += 2;
+            }
+            other => return Err(format!("unknown check option '{other}'")),
+        }
+    }
+    let mut program = if controller {
+        Program::load_controller_block(source, init, step, block)?
+    } else {
+        Program::load(source)?
+    };
+    if no_std && program.requires_host() {
+        return Err(format!(
+            "{source}: source uses host-only types or operations"
+        ));
+    }
+    if let Some(path) = trace {
+        let observed = program.observe_trace(&read(path)?)?;
+        program.analyze_ranges(&observed, word);
+    } else if word.is_some() {
+        program.analyze_ranges(&Default::default(), word);
+    }
+    for warning in program.warnings() {
+        eprint!("{warning}");
+    }
+    if let Some(report) = program.range_report() {
+        for overflow in &report.overflows {
+            writeln!(stdout, "{overflow}").map_err(|error| error.to_string())?;
+        }
+        if report.proved_no_overflow {
+            writeln!(stdout, "No fixed-point overflow for the analyzed ranges")
+                .map_err(|error| error.to_string())?;
+        }
+        for suggestion in &report.suggestions {
+            writeln!(stdout, "{suggestion}").map_err(|error| error.to_string())?;
+        }
+    }
+    writeln!(
+        stdout,
+        "Checked {source} ({} records, {} functions)",
+        program.records().len(),
+        program.functions().len()
+    )
+    .map_err(|error| error.to_string())
 }

@@ -9,6 +9,7 @@ mod host_runtime;
 mod ir;
 mod migrate;
 mod project;
+mod ranges;
 mod rust_emit;
 mod states;
 mod syntax;
@@ -20,8 +21,10 @@ pub use fixed::Format;
 pub use host_runtime::CsvTable;
 pub use ir::{Enum, Function, Program, Record, Type};
 pub use migrate::migrate_source;
+pub use ranges::{Interval, Report};
 pub use testing::TestVerdict;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -119,7 +122,27 @@ impl Program {
             }
         }
         program.attach_calibration();
+        program.analyze_ranges(&BTreeMap::new(), None);
         Ok(program)
+    }
+
+    /// Recompute port ranges, using observed trace intervals for undeclared ports.
+    pub fn analyze_ranges(&mut self, observed: &BTreeMap<String, Interval>, word: Option<&str>) {
+        let Some(model) = &self.ranges else {
+            self.range_report = None;
+            return;
+        };
+        self.range_report = Some(crate::ranges::analyze(model, observed, word));
+    }
+
+    /// Interval report from the last range analysis.
+    pub fn range_report(&self) -> Option<&Report> {
+        self.range_report.as_ref()
+    }
+
+    /// Observe min/max signal values by replaying a numeric CSV through the controller.
+    pub fn observe_trace(&self, csv: &str) -> Result<BTreeMap<String, Interval>, String> {
+        observe_trace(self, csv)
     }
 
     /// Field names of the generated `Calibration` record, if the controller has one.
@@ -276,5 +299,169 @@ fn parse_calibration_value(text: &str, ty: &Type) -> Result<Value, String> {
                 _ => "value",
             }
         )),
+    }
+}
+
+fn observe_trace(
+    program: &Program,
+    csv: &str,
+) -> Result<BTreeMap<String, crate::ranges::Interval>, String> {
+    let init = program
+        .entrypoint("init")
+        .ok_or("trace ranges need a controller init entry point")?;
+    let step = program
+        .entrypoint("step")
+        .ok_or("trace ranges need a controller step entry point")?;
+    let input_ty = program.functions()[step]
+        .parameters
+        .get(1)
+        .cloned()
+        .ok_or("step must take an Input value")?;
+    let Type::Record(input_index) = input_ty else {
+        return Err("step Input must be a record".into());
+    };
+    let fields = program.records()[input_index].fields.clone();
+    let mut lines = csv.lines();
+    let header = lines.next().ok_or("trace is missing a CSV header")?;
+    let names = header
+        .split(',')
+        .map(str::trim)
+        .filter(|name| *name != "tick")
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let offset = usize::from(header.split(',').next() == Some("tick"));
+    let mut observed = BTreeMap::new();
+    let mut state = program.evaluate(init, Vec::new())?;
+    record_value(
+        program,
+        "state",
+        &program.functions()[init].result,
+        &state,
+        &mut observed,
+    );
+    for (tick, line) in lines.enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let values = line.split(',').map(str::trim).collect::<Vec<_>>();
+        if values.len() < names.len() + offset {
+            return Err(format!("CSV line {} is too short", tick + 2));
+        }
+        let mut sample = BTreeMap::new();
+        for (name, value) in names.iter().zip(values.iter().skip(offset)) {
+            let number: f64 = value
+                .parse()
+                .map_err(|_| format!("CSV line {} has a non-numeric value", tick + 2))?;
+            sample.insert(name.clone(), number);
+            note(&mut observed, name, number);
+        }
+        let mut inputs = Vec::new();
+        for (name, ty) in &fields {
+            let number = sample
+                .get(name)
+                .copied()
+                .ok_or_else(|| format!("sample is missing input '{name}'"))?;
+            inputs.push(number_value(ty, number)?);
+        }
+        let mut arguments = vec![state, Value::Record(inputs)];
+        if program.functions()[step].parameters.len() == 3 {
+            arguments.push(program.clock(tick as i64, 1)?);
+        }
+        let Value::Tuple(result) = program.evaluate(step, arguments)? else {
+            return Err("step must return (State, Output)".into());
+        };
+        let [next, output] = result
+            .try_into()
+            .map_err(|_| "step must return (State, Output)")?;
+        record_value(
+            program,
+            "state",
+            &program.functions()[init].result,
+            &next,
+            &mut observed,
+        );
+        let output_ty = match &program.functions()[step].result {
+            Type::Tuple(items) if items.len() == 2 => items[1].clone(),
+            other => other.clone(),
+        };
+        record_value(program, "output", &output_ty, &output, &mut observed);
+        if let Some(name) = program
+            .trace_names()
+            .iter()
+            .rev()
+            .find(|path| !path.contains('.'))
+        {
+            if let Some(number) = value_number(&output) {
+                note(&mut observed, name, number);
+            }
+        }
+        state = next;
+    }
+    Ok(observed)
+}
+
+fn record_value(
+    program: &Program,
+    prefix: &str,
+    ty: &Type,
+    value: &Value,
+    observed: &mut BTreeMap<String, crate::ranges::Interval>,
+) {
+    match (ty, value) {
+        (Type::Record(index), Value::Record(fields)) => {
+            for ((name, ty), value) in program.records()[*index].fields.iter().zip(fields) {
+                if let Some(number) = value_number(value) {
+                    note(observed, name, number);
+                    note(observed, &name.replace('_', "."), number);
+                }
+                record_value(program, name, ty, value, observed);
+            }
+        }
+        (_, value) => {
+            if let Some(number) = value_number(value) {
+                note(observed, prefix, number);
+            }
+        }
+    }
+}
+
+fn note(observed: &mut BTreeMap<String, crate::ranges::Interval>, name: &str, value: f64) {
+    observed
+        .entry(name.to_owned())
+        .and_modify(|interval| {
+            interval.lo = interval.lo.min(value);
+            interval.hi = interval.hi.max(value);
+        })
+        .or_insert(crate::ranges::Interval {
+            lo: value,
+            hi: value,
+        });
+}
+
+fn value_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::F64(value) => Some(*value),
+        Value::F32(value) => Some(f64::from(*value)),
+        Value::I64(value) => Some(*value as f64),
+        Value::Fixed { raw, frac, .. } => Some(*raw as f64 / (1u64 << frac) as f64),
+        _ => None,
+    }
+}
+
+fn number_value(ty: &Type, number: f64) -> Result<Value, String> {
+    match ty {
+        Type::F64 => Ok(Value::F64(number)),
+        Type::F32 => Ok(Value::F32(number as f32)),
+        Type::I64 => Ok(Value::I64(number as i64)),
+        Type::Bool => Ok(Value::Bool(number != 0.0)),
+        Type::Fixed(format) => {
+            let (raw, _) = crate::fixed::from_f64(number, *format)?;
+            Ok(Value::Fixed {
+                raw,
+                bits: format.bits,
+                frac: format.frac,
+            })
+        }
+        other => Err(format!("trace cannot sample input type {other:?}")),
     }
 }
