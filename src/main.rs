@@ -2,6 +2,7 @@
 
 mod application;
 mod bldc;
+mod calibration_cli;
 mod compare_cli;
 mod current_io;
 mod current_vectors;
@@ -25,9 +26,9 @@ Usage:
   cadlo check <source.cadlo> --controller [<init-entry> <step-entry>] [--block <name>]
   cadlo run <source.cadlo> [-- <application-argument>...]
   cadlo build <source.cadlo> --output <executable> [--offline]
-  cadlo test <source.cadlo> [--native [--offline]]
+  cadlo test <source.cadlo> [--native [--offline]] [--calibration <name=value>]
   cadlo fmt --migrate <source.cadlo|directory>...
-  cadlo run <source.cadlo> --trace <thermal-trace.csv>
+  cadlo run <source.cadlo> --trace <thermal-trace.csv> [--calibration <name=value>]
   cadlo run <source.cadlo> --current-vectors <current-vectors.csv>
   cadlo run <source.cadlo> --current-stdio
   cadlo run <source.cadlo> --hall-stdio
@@ -137,8 +138,13 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
             application::build(Program::load(source)?, output, !options.is_empty())?;
             writeln!(stdout, "Built {}", output.display()).map_err(|error| error.to_string())
         }
-        [command, source, flag, trace] if command == "run" && flag == "--trace" => {
-            let program = Program::load(source)?;
+        [command, source, flag, trace, options @ ..] if command == "run" && flag == "--trace" => {
+            let parsed = calibration_cli::take(options)?;
+            if !parsed.rest.is_empty() {
+                return Err(USAGE.to_string());
+            }
+            let mut program = Program::load(source)?;
+            calibration_cli::apply(&mut program, &parsed.values)?;
             let samples = read(trace)?;
             let rows =
                 thermal::replay(&program, &samples).map_err(|error| format!("{trace}: {error}"))?;

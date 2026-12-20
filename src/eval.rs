@@ -154,6 +154,11 @@ impl Program {
     }
 
     fn evaluate_checked(&self, function: usize, arguments: Vec<Value>) -> Value {
+        if arguments.is_empty() {
+            if let Some(value) = self.calibration_override(function) {
+                return value;
+            }
+        }
         let function = &self.functions[function];
         let mut locals: Vec<_> = arguments.into_iter().map(Some).collect();
         locals.resize(function.locals.len(), None);

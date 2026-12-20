@@ -30,6 +30,14 @@ pub struct Program {
     pub(crate) period_ns: Option<i64>,
     pub(crate) trace_names: Vec<String>,
     pub(crate) warnings: Vec<String>,
+    pub(crate) calibration: Option<CalibrationRuntime>,
+}
+
+pub(crate) struct CalibrationRuntime {
+    pub function: usize,
+    pub record: usize,
+    pub defaults: crate::eval::Value,
+    pub overrides: BTreeMap<usize, crate::eval::Value>,
 }
 
 impl Program {
@@ -672,6 +680,12 @@ fn display_name(name: &str) -> &str {
     name.split_once(':').map_or(name, |(_, local)| local)
 }
 
+pub(crate) fn local_type_name(name: &str) -> &str {
+    display_name(name)
+        .rsplit_once('.')
+        .map_or(display_name(name), |(_, local)| local)
+}
+
 pub fn check(
     project: &mut Project,
     controller_profile: bool,
@@ -693,6 +707,7 @@ pub fn check(
             .iter()
             .map(|warning| project.render(warning.clone()))
             .collect(),
+        calibration: None,
     };
 
     let mut scopes = Scopes::new();

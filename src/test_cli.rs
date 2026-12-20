@@ -1,22 +1,33 @@
-use crate::{application, test_output};
+use crate::{application, calibration_cli, test_output};
 use cadlo::Program;
 use std::io::Write;
 use std::process::Command;
 
 pub fn run(source: &str, options: &[String], stdout: &mut impl Write) -> Result<(), String> {
-    let offline = match options {
-        [] => {
-            let (tick, failure) = Program::load(source)?
-                .evaluate_test()
-                .map_err(|error| format!("{source}: {error}"))?;
-            let message = test_output::verdict(source, tick, failure)?;
-            return writeln!(stdout, "{message}").map_err(|error| error.to_string());
-        }
-        [native] if native == "--native" => false,
+    let parsed = calibration_cli::take(options)?;
+    let options = parsed.rest;
+    let native = match options.as_slice() {
+        [] => false,
+        [native] if native == "--native" => true,
         [native, offline] if native == "--native" && offline == "--offline" => true,
-        _ => return Err("expected cadlo test <source.cadlo> [--native [--offline]]".into()),
+        _ => {
+            return Err(
+                "expected cadlo test <source.cadlo> [--native [--offline]] [--calibration <name=value>]"
+                    .into(),
+            )
+        }
     };
-    let emitted = Program::load(source)?
+    let offline = options.iter().any(|option| option == "--offline");
+    let mut program = Program::load(source)?;
+    calibration_cli::apply(&mut program, &parsed.values)?;
+    if !native {
+        let (tick, failure) = program
+            .evaluate_test()
+            .map_err(|error| format!("{source}: {error}"))?;
+        let message = test_output::verdict(source, tick, failure)?;
+        return writeln!(stdout, "{message}").map_err(|error| error.to_string());
+    }
+    let emitted = program
         .emit_test_rust()
         .map_err(|error| format!("{source}: {error}"))?;
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;

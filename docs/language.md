@@ -156,11 +156,12 @@ block PI {
 | Declaration | Meaning | Rules |
 | --- | --- | --- |
 | `param` | A value fixed when the block is instantiated | Compile-time constant; may have a default; the compiler specializes on it |
+| `calibration` | A value tuned on hardware without a rebuild | Runtime value with a required default; kept out of constant folding |
 | `input` | A value supplied each tick | Read-only; the value of the current tick |
 | `output` | A value published each tick | Holds its last value until assigned; needs an initial value unless assigned on every path of every tick |
 | `var` | A variable kept between ticks | Needs an initial value, from its declaration or from `init` |
-| `init { }` | Runs once before the first tick | Optional; reads params, writes variables; no inputs or outputs; not a state, so it takes no tick |
-| `step { }` | The behaviour of the single state `main`, run once per tick | Reads params, inputs and variables; writes variables and outputs |
+| `init { }` | Runs once before the first tick | Optional; reads params and calibration, writes variables; no inputs or outputs; not a state, so it takes no tick |
+| `step { }` | The behaviour of the single state `main`, run once per tick | Reads params, calibration, inputs and variables; writes variables and outputs |
 | `state Name { }` | A named state, used instead of `step` | See [Blocks with states](#blocks-with-states) |
 
 A start-up phase that spans ticks, such as sensor warm-up or calibration, is a state like any other, with a transition to the running state.
@@ -172,6 +173,19 @@ A start-up phase that spans ticks, such as sensor warm-up or calibration, is a s
 **Units.** A port may carry a unit in brackets, using the SysML v2 unit names. Params carry units too, as in `Gain(k = 0.5 [W/K])`, and the compiler derives an output's unit from its inputs and params. Connected ports must have the same unit; the compiler never converts.
 
 **Calibration.** A `param` is a compile-time constant. Values tuned on hardware without a rebuild, such as gains or thresholds stored in flash, use a separate `calibration` declaration that the compiler keeps out of constant folding.
+
+```cadlo
+block Gain {
+    calibration k: F64 = 1.0
+    input u: F64
+    output y: F64
+    step {
+        y = k * u
+    }
+}
+```
+
+A calibration needs a default. The generated code exposes every calibration in the block tree as one `Calibration` record, plus `default_calibration()`. `init()` still takes no arguments and stores those defaults in `State.calibration`. Firmware can load flash into that record after `init`. `cadlo test` and `cadlo run --trace` accept `--calibration name=value` and apply the override without regenerating the controller. Nested values use the instance path with underscores, such as `gain_k`. Changing a calibration value does not change `step`.
 
 ## Composition
 
