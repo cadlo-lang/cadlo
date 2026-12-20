@@ -7,7 +7,7 @@ fn a_rust_host_can_check_step_and_emit_a_controller() {
     let program = Program::load_controller(path, "init", "step").unwrap();
     let init = program.entrypoint("init").unwrap();
     let step = program.entrypoint("step").unwrap();
-    let [_, Type::Record(input)] = program.functions()[step].parameters.as_slice() else {
+    let [_, Type::Record(input), _] = program.functions()[step].parameters.as_slice() else {
         panic!("expected a thermal input record");
     };
     assert_eq!(
@@ -20,7 +20,11 @@ fn a_rust_host_can_check_step_and_emit_a_controller() {
 
     let state = program.evaluate(init, vec![]).unwrap();
     let input = Value::Record(vec![Value::F64(18.5), Value::Bool(true)]);
-    let Value::Tuple(result) = program.evaluate(step, vec![state, input]).unwrap() else {
+    let clock = program.clock(0, 1).unwrap();
+    let Value::Tuple(result) = program
+        .evaluate(step, vec![state, input, clock.clone()])
+        .unwrap()
+    else {
         panic!("expected the next state and heater command");
     };
     assert!(matches!(
@@ -31,11 +35,11 @@ fn a_rust_host_can_check_step_and_emit_a_controller() {
     assert!(program
         .evaluate(step, vec![])
         .unwrap_err()
-        .contains("expects 2 arguments"));
+        .contains("expects 3 arguments"));
     let state = program.evaluate(init, vec![]).unwrap();
     let invalid_input = Value::Record(vec![Value::Bool(true), Value::F64(18.5)]);
     let error = program
-        .evaluate(step, vec![state, invalid_input])
+        .evaluate(step, vec![state, invalid_input, clock])
         .unwrap_err();
     assert_eq!(error, "argument 2 to 'step' must match Input");
     assert!(program.evaluate(usize::MAX, vec![]).is_err());

@@ -32,8 +32,15 @@
         "2": { "name": "entity.name.namespace.cadlo" }
       }
     },
+    {
+      "match": "\\b(block)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.cadlo" },
+        "2": { "name": "entity.name.type.cadlo" }
+      }
+    },
     { "name": "keyword.control.cadlo", "match": "\\b(?:return|if|else|for|in|match)\\b" },
-    { "name": "keyword.other.cadlo", "match": "\\b(?:import|public|export|const|period)\\b" },
+    { "name": "keyword.other.cadlo", "match": "\\b(?:import|public|export|const|period|connect|every)\\b" },
     { "name": "storage.type.cadlo", "match": "\\b(?:Bool|I64|F64|Duration|Instant|String|CsvTable|Vec|List)\\b" },
     { "name": "constant.language.boolean.cadlo", "match": "\\b(?:true|false)\\b" },
     { "name": "constant.numeric.cadlo", "match": "\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?:\\s*(?:ns|us|ms|s))?\\b" },

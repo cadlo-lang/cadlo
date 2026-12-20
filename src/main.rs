@@ -21,7 +21,7 @@ use std::{env, fs, process::ExitCode};
 const USAGE: &str = "\
 Usage:
   cadlo check <source.cadlo> [--no-std]
-  cadlo check <source.cadlo> --controller [<init-entry> <step-entry>]
+  cadlo check <source.cadlo> --controller [<init-entry> <step-entry>] [--block <name>]
   cadlo run <source.cadlo> [-- <application-argument>...]
   cadlo build <source.cadlo> --output <executable> [--offline]
   cadlo test <source.cadlo> [--native [--offline]]
@@ -76,17 +76,25 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
             test_cli::run(source, options, stdout)
         }
         [command, source, options @ ..] if command == "check" => {
-            let controller_entries = match options {
-                [] => None,
-                [flag] if flag == "--no-std" => None,
-                [flag] if flag == "--controller" => Some(("init", "step")),
+            let (controller_entries, block) = match options {
+                [] => (None, None),
+                [flag] if flag == "--no-std" => (None, None),
+                [flag] if flag == "--controller" => (Some(("init", "step")), None),
+                [flag, block_flag, name] if flag == "--controller" && block_flag == "--block" => {
+                    (Some(("init", "step")), Some(name.as_str()))
+                }
+                [flag, init, step, block_flag, name]
+                    if flag == "--controller" && block_flag == "--block" =>
+                {
+                    (Some((init.as_str(), step.as_str())), Some(name.as_str()))
+                }
                 [flag, init, step] if flag == "--controller" => {
-                    Some((init.as_str(), step.as_str()))
+                    (Some((init.as_str(), step.as_str())), None)
                 }
                 _ => return Err(USAGE.to_string()),
             };
             let program = match controller_entries {
-                Some((init, step)) => Program::load_controller(source, init, step)?,
+                Some((init, step)) => Program::load_controller_block(source, init, step, block)?,
                 None => Program::load(source)?,
             };
             if options == ["--no-std"] && program.requires_host() {

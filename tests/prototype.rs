@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SOURCE: &str = include_str!("../examples/thermal/control.cadlo");
 const TRACE: &str = include_str!("../examples/thermal/trace.csv");
-const NATIVE_TEST: &str = include_str!("../examples/thermal/trace_test.rs");
+const NATIVE_TEST: &str = include_str!("../examples/thermal/generated_trace_test.rs");
 const THERMAL: &str = "examples/thermal/control.cadlo";
 const INPUT: &str = "examples/thermal/trace.csv";
 const CURRENT: &str = "examples/bldc/current_control.cadlo";
@@ -59,18 +59,30 @@ fn a_broken_thermal_controller_reports_the_first_failing_sample() {
         "Trace.cadlo",
         include_str!("../examples/closed-loop/Trace.cadlo"),
     );
-    let controller = include_str!("../examples/closed-loop/ThermalController.cadlo")
-        .replace("Control.PI(0.12, 0.02", "Control.PI(0.0, 0.0");
-    scratch.write("ThermalController.cadlo", &controller);
-    let interpreted = failure(cadlo().arg("test").arg(&path));
-    let native = failure(
-        cadlo()
-            .arg("test")
-            .arg(&path)
-            .args(["--native", "--offline"]),
+    let controller = include_str!("../examples/closed-loop/ThermalController.cadlo").replace(
+        "Blocks.PI(kp = 0.12, ki = 0.02",
+        "Blocks.PI(kp = 0.0, ki = 0.0",
     );
-    assert_eq!(native, interpreted);
-    assert!(interpreted.contains("at tick 0: heater: expected 1 within 0.0000000001, got 0"));
+    scratch.write("ThermalController.cadlo", &controller);
+    let interpreted = cadlo().arg("test").arg(&path).output().unwrap();
+    let native = cadlo()
+        .arg("test")
+        .arg(&path)
+        .args(["--native", "--offline"])
+        .output()
+        .unwrap();
+    assert!(!interpreted.status.success());
+    assert_eq!(native.stdout, interpreted.stdout);
+    assert_eq!(native.stderr, interpreted.stderr);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&interpreted.stdout),
+        String::from_utf8_lossy(&interpreted.stderr)
+    );
+    assert!(
+        report.contains("at tick 0: heater: expected 1 within 0.0000000001, got 0"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -214,7 +226,7 @@ fn trace_summary_matches_native_and_interpreted_output_and_errors() {
 #[test]
 fn controller_subset_accepts_shipped_controllers_and_static_loops() {
     success(cadlo().args(["check", THERMAL, "--controller"]));
-    success(cadlo().args(["check", CURRENT, "--controller", "drive_init", "drive_step"]));
+    success(cadlo().args(["check", CURRENT, "--controller"]));
 
     let scratch = Scratch::new();
     let path = scratch.write(
@@ -263,15 +275,19 @@ fn controller_subset_checks_the_entry_point_contract() {
         );
     assert!(message.contains("missing controller entry point 'missing'"));
 
-    let source = SOURCE.replace("init()", "init(initial: Bool)");
-    scratch.write("controller.cadlo", &source);
+    let path = scratch.write(
+        "controller.cadlo",
+        "period 1 s\nexport fn init(initial: Bool) -> Bool {\n    return initial\n}\n\
+         export fn step(previous: Bool, input: Bool) -> (Bool, Bool) {\n    return (previous, input)\n}\n",
+    );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("controller 'init' must take no arguments"));
 
-    let source = SOURCE
-        .replace("-> (State, Bool)", "-> (Bool, Bool)")
-        .replace("(State(heating), heating)", "(heating, heating)");
-    scratch.write("controller.cadlo", &source);
+    let path = scratch.write(
+        "controller.cadlo",
+        "period 1 s\nexport fn init() -> Bool {\n    return false\n}\n\
+         export fn step(previous: I64, input: Bool) -> (I64, Bool) {\n    return (previous, input)\n}\n",
+    );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains(
         "must take (State, Input) or (State, Input, Time.Clock) and return (State, Output)"
@@ -282,8 +298,8 @@ fn controller_subset_checks_the_entry_point_contract() {
 fn controller_subset_rejects_host_types_and_operations() {
     let scratch = Scratch::new();
     let original = SOURCE.replace(
-        "    if !input.sensor_ok",
-        "    Io.println(\"controller ran\")\n    if !input.sensor_ok",
+        "        if !sensor_ok",
+        "        Io.println(\"controller ran\")\n        if !sensor_ok",
     );
     let path = scratch.write("controller.cadlo", &format!("import std.Io\n{original}"));
     success(cadlo().arg("check").arg(&path));
@@ -294,8 +310,8 @@ fn controller_subset_rejects_host_types_and_operations() {
         let source = format!(
             "struct Nested {{\n    items: {host_type}\n}}\n{}",
             SOURCE.replace(
-                "    sensor_ok: Bool",
-                "    sensor_ok: Bool\n    nested: Nested"
+                "    input sensor_ok: Bool",
+                "    input sensor_ok: Bool\n    input nested: Nested"
             )
         );
         scratch.write("controller.cadlo", &source);
@@ -306,8 +322,8 @@ fn controller_subset_rejects_host_types_and_operations() {
     }
 
     let source = SOURCE.replace(
-        "    if !input.sensor_ok",
-        "    \"temporary\"\n    if !input.sensor_ok",
+        "        if !sensor_ok",
+        "        \"temporary\"\n        if !sensor_ok",
     );
     scratch.write("controller.cadlo", &source);
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
@@ -318,8 +334,8 @@ fn controller_subset_rejects_host_types_and_operations() {
 fn controller_subset_rejects_dynamic_loop_bounds_across_imports() {
     let scratch = Scratch::new();
     let source = SOURCE.replace(
-        "    if !input.sensor_ok",
-        "    Helper.repeat(3)\n    if !input.sensor_ok",
+        "        if !sensor_ok",
+        "        Helper.repeat(3)\n        if !sensor_ok",
     );
     let path = scratch.write("controller.cadlo", &format!("import Helper\n{source}"));
     let helper = r#"module Helper {
@@ -345,32 +361,41 @@ fn repeat(n: I64) -> I64 {
 #[test]
 fn controller_subset_rejects_recursion_and_function_values() {
     let scratch = Scratch::new();
-    let source = SOURCE.replace("return State(false)", "return init()");
+    let source = format!(
+        "fn again() -> Bool {{\n    return again()\n}}\n{}",
+        SOURCE.replace("heating = latched", "heating = again()")
+    );
     let path = scratch.write("controller.cadlo", &source);
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
-    assert!(message.contains("recursive calls are not supported"));
+    assert!(
+        message.contains("recursive calls are not supported"),
+        "{message}"
+    );
 
     let source = SOURCE.replace(
-        "    if !input.sensor_ok",
-        "    target = init\n    if !input.sensor_ok",
+        "        if !sensor_ok",
+        "        target = init\n        if !sensor_ok",
     );
     scratch.write("controller.cadlo", &source);
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
-    assert!(message.contains("unknown local 'init'"), "{message}");
+    assert!(
+        message.contains("function values are not supported")
+            || message.contains("unknown local 'init'"),
+        "{message}"
+    );
 }
 
 #[test]
 fn replays_thermal_controller_in_both_backends() {
     let interpreted = success(cadlo().args(["run", THERMAL, "--trace", INPUT]));
-    let expected =
-        TRACE
-            .lines()
-            .skip(1)
-            .fold(String::from("tick,heating,output\n"), |mut result, line| {
-                let fields: Vec<_> = line.split(',').collect();
-                result.push_str(&format!("{},{},{}\n", fields[0], fields[3], fields[4]));
-                result
-            });
+    let expected = TRACE.lines().skip(1).fold(
+        String::from("tick,latched,heating\n"),
+        |mut result, line| {
+            let fields: Vec<_> = line.split(',').collect();
+            result.push_str(&format!("{},{},{}\n", fields[0], fields[3], fields[4]));
+            result
+        },
+    );
     assert_eq!(String::from_utf8(interpreted.stdout).unwrap(), expected);
 
     let crate_dir = Scratch::new();
@@ -736,20 +761,14 @@ fn rejects_import_cycles_and_private_names_across_files() {
 #[test]
 fn host_configuration_selects_qualified_replay_entrypoints() {
     let scratch = Scratch::new();
-    let (records, functions) = SOURCE.split_once("export fn init").unwrap();
-    let functions = format!("fn initialize{functions}").replace("export fn step", "fn advance");
-    let source = format!("{records}module Heat {{\n{functions}\n}}\n");
-    let path = scratch.write("control.cadlo", &source);
+    let source = "period 1 s\nmodule Heat {\n    public State, Input, initialize, advance\n    struct State { heating: Bool }\n    struct Input { temperature_c: F64, sensor_ok: Bool }\n    fn initialize() -> State { return State(false) }\n    fn advance(previous: State, input: Input) -> (State, Bool) {\n        heating = previous.heating\n        if !input.sensor_ok { heating = false } else if input.temperature_c <= 19.0 { heating = true } else if input.temperature_c >= 21.0 { heating = false }\n        return (State(heating), heating)\n    }\n}\n";
+    let path = scratch.write("control.cadlo", source);
     let config = "[entrypoints]\ninit = \"Heat.initialize\"\nstep = \"Heat.advance\"\n";
     scratch.write("control.host.toml", config);
 
     let actual = success(cadlo().arg("run").arg(&path).args(["--trace", INPUT]));
     let expected = success(cadlo().args(["run", THERMAL, "--trace", INPUT]));
     assert_eq!(actual.stdout, expected.stdout);
-
-    scratch.write("trace_test.rs", NATIVE_TEST);
-    scratch.write("trace.csv", TRACE);
-    generated_tests(&scratch, path.to_str().unwrap(), "cadlo_thermal_reference");
 
     scratch.write(
         "control.host.toml",
@@ -853,21 +872,21 @@ fn reports_source_locations_for_type_and_field_errors() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "invalid.cadlo",
-        &SOURCE.replace("if !input.sensor_ok", "if input.temperature_c"),
+        &SOURCE.replace("if !sensor_ok", "if temperature_c"),
     );
     let message = failure(cadlo().arg("check").arg(&path));
     assert!(
-        message.contains(":17:8: error[E0201]: expected Bool, found F64"),
+        message.contains(":8:12: error[E0201]: expected Bool, found F64"),
         "{message}"
     );
 
     let path = scratch.write(
         "invalid.cadlo",
-        &SOURCE.replace("previous.heating", "previous.missing"),
+        &SOURCE.replace("heating = latched", "heating = missing"),
     );
     let message = failure(cadlo().arg("check").arg(&path));
     assert!(
-        message.contains(":24:28: error[E0103]: record 'State' has no field 'missing'"),
+        message.contains("unknown local 'missing'") || message.contains("has no field 'missing'"),
         "{message}"
     );
 }

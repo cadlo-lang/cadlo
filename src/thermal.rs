@@ -11,12 +11,17 @@ pub fn replay(program: &Program, csv: &str) -> Result<String, String> {
         return Err("init must return State".into());
     };
     let state = &program.records()[*state_index];
+    let heating_field = state
+        .fields
+        .iter()
+        .position(|(name, ty)| (name == "latched" || name == "heating") && *ty == Type::Bool);
     if !program.functions()[init].parameters.is_empty()
-        || state.name != "State"
-        || state.fields != [("heating".into(), Type::Bool)]
+        || local_name(&state.name) != "State"
+        || heating_field.is_none()
     {
         return Err("expected init() -> State with a Boolean heating field".into());
     }
+    let heating_field = heating_field.unwrap();
     let step_fn = &program.functions()[step];
     let (previous, input_index) = match step_fn.parameters.as_slice() {
         [previous, Type::Record(input_index)] => (previous, input_index),
@@ -39,7 +44,7 @@ pub fn replay(program: &Program, csv: &str) -> Result<String, String> {
     } else {
         return Err("Input must contain temperature_c: F64 and sensor_ok: Bool".into());
     };
-    if input.name != "Input" {
+    if local_name(&input.name) != "Input" {
         return Err("step must take an Input record".into());
     }
 
@@ -48,10 +53,10 @@ pub fn replay(program: &Program, csv: &str) -> Result<String, String> {
         return Err(format!("expected CSV header {HEADER}"));
     }
     let mut state = program.evaluate(init, Vec::new())?;
-    if heating(&state) {
+    if heating(&state, heating_field) {
         return Err("init did not turn heating off".into());
     }
-    let mut output = String::from("tick,heating,output\n");
+    let mut output = String::from("tick,latched,heating\n");
     let mut count = 0;
     for (tick, line) in lines.enumerate() {
         let row =
@@ -69,7 +74,7 @@ pub fn replay(program: &Program, csv: &str) -> Result<String, String> {
         };
         let [next, command] = result.try_into().expect("checked step return arity");
         let command = command.boolean();
-        let actual = heating(&next);
+        let actual = heating(&next, heating_field);
         if (actual, command) != (row.expected_heating, row.expected_output) {
             return Err(format!("tick {tick}: expected heating={}, output={}; got heating={actual}, output={command}",
                 row.expected_heating, row.expected_output));
@@ -90,11 +95,15 @@ fn export(program: &Program, name: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("thermal replay requires the '{name}' host entry point"))
 }
 
-fn heating(state: &Value) -> bool {
+fn local_name(name: &str) -> &str {
+    name.rsplit(['.', ':']).next().unwrap_or(name)
+}
+
+fn heating(state: &Value, field: usize) -> bool {
     let Value::Record(fields) = state else {
         unreachable!("checked State")
     };
-    fields[0].boolean()
+    fields[field].boolean()
 }
 
 struct Sample {

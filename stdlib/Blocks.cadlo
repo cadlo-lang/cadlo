@@ -1,0 +1,160 @@
+module Blocks {
+    public Constant, Gain, Sum, Difference, Product, Saturate, UnitDelay, DiscreteIntegrator, RateLimit, Switch, PI
+
+    block Constant {
+        param value: F64 = 0.0
+        output y: F64
+        step {
+            y = value
+        }
+    }
+
+    block Gain {
+        param k: F64 = 1.0
+        input u: F64
+        output y: F64
+        step {
+            y = k * u
+        }
+    }
+
+    block Sum {
+        input a: F64
+        input b: F64
+        output y: F64
+        step {
+            y = a + b
+        }
+    }
+
+    block Difference {
+        input a: F64
+        input b: F64
+        output y: F64
+        step {
+            y = a - b
+        }
+    }
+
+    block Product {
+        input a: F64
+        input b: F64
+        output y: F64
+        step {
+            y = a * b
+        }
+    }
+
+    block Saturate {
+        param lower: F64 = 0.0
+        param upper: F64 = 1.0
+        input u: F64
+        output y: F64
+        step {
+            if u < lower {
+                y = lower
+            } else if u > upper {
+                y = upper
+            } else {
+                y = u
+            }
+        }
+    }
+
+    block UnitDelay {
+        param initial: F64 = 0.0
+        input u: F64
+        output y: F64
+        var held: F64 = 0.0
+        init {
+            held = initial
+            y = initial
+        }
+        step {
+            y = held
+            held = u
+        }
+    }
+
+    block DiscreteIntegrator {
+        param initial: F64 = 0.0
+        input u: F64
+        output y: F64
+        var integral: F64 = 0.0
+        init {
+            integral = initial
+            y = initial
+        }
+        step {
+            integral = integral + u * dt
+            y = integral
+        }
+    }
+
+    block RateLimit {
+        param rise: F64 = 1.0
+        param fall: F64 = 1.0
+        input u: F64
+        output y: F64
+        var previous: F64 = 0.0
+        step {
+            lower = previous - fall * dt
+            upper = previous + rise * dt
+            if u < lower {
+                y = lower
+            } else if u > upper {
+                y = upper
+            } else {
+                y = u
+            }
+            previous = y
+        }
+    }
+
+    block PI {
+        param kp: F64
+        param ki: F64
+        param lower: F64 = 0.0
+        param upper: F64 = 1.0
+        input error: F64
+        output command: F64
+        var integral: F64 = 0.0
+        step {
+            increment = ki * dt * error
+            candidate = integral + increment
+            requested = kp * error + candidate
+            if (increment > 0.0 && requested > upper) || (increment < 0.0 && requested < lower) {
+                if integral + kp * error < lower {
+                    command = lower
+                } else if integral + kp * error > upper {
+                    command = upper
+                } else {
+                    command = integral + kp * error
+                }
+            } else {
+                integral = candidate
+                if requested < lower {
+                    command = lower
+                } else if requested > upper {
+                    command = upper
+                } else {
+                    command = requested
+                }
+            }
+        }
+    }
+
+    block Switch {
+        input a: F64
+        input b: F64
+        input select: Bool
+        output y: F64
+        step {
+            if select {
+                y = a
+            } else {
+                y = b
+            }
+        }
+    }
+}

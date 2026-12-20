@@ -6,18 +6,33 @@ Run the following commands from that directory. The commands show the Linux exec
 
 ## Write the controller
 
-Open `examples/closed-loop/ThermalController.cadlo` and replace its `step` function with the following code.
+Open `examples/closed-loop/ThermalController.cadlo`. The controller is a composite block:
 
 ```text
-fn step(previous: State, input: Input) -> (State, F64) {
-    error = input.setpoint_c - input.temperature_c
-    gains = Control.PI(0.12, 0.02, Time.seconds(PERIOD), 0.0, 1.0)
-    integral, heater = Control.pi_clamp(gains, previous.integral, error)
-    return (State(integral), heater)
+import std.Blocks
+
+module ThermalController {
+    public State, Input, init, step
+
+    block Controller {
+        input temperature_c: F64
+        input setpoint_c: F64
+        output heater: F64
+
+        block error = Blocks.Difference()
+        block pi = Blocks.PI(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
+
+        connect setpoint_c -> error.a
+        connect temperature_c -> error.b
+        connect error.y -> pi.error
+        connect pi.command -> heater
+    }
+
+    export Controller every 1 s
 }
 ```
 
-The PI loop runs once a second. Its integral is stored in the returned state, and its heater command is limited to the range 0 to 1.
+The PI loop runs once a second. Its integral is stored in the generated state, and its heater command is limited to the range 0 to 1.
 
 ## Test against the thermal plant
 

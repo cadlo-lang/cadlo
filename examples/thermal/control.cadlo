@@ -1,27 +1,19 @@
-period 1 s
+block Thermal {
+    input temperature_c: F64
+    input sensor_ok: Bool
+    output heating: Bool
+    var latched: Bool = false
 
-struct State {
-    heating: Bool
-}
-
-struct Input {
-    temperature_c: F64
-    sensor_ok: Bool
-}
-
-export fn init() -> State {
-    return State(false)
-}
-
-export fn step(previous: State, input: Input) -> (State, Bool) {
-    if !input.sensor_ok {
-        heating = false
-    } else if input.temperature_c <= 19.0 {
-        heating = true
-    } else if input.temperature_c >= 21.0 {
-        heating = false
-    } else {
-        heating = previous.heating
+    step {
+        if !sensor_ok {
+            latched = false
+        } else if temperature_c <= 19.0 {
+            latched = true
+        } else if temperature_c >= 21.0 {
+            latched = false
+        }
+        heating = latched
     }
-    return (State(heating), heating)
 }
+
+export Thermal every 1 s

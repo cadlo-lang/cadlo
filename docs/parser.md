@@ -18,6 +18,6 @@ Cadlo has a small initial grammar and needs useful diagnostics during incomplete
 
 ## First scope
 
-1. Parse the [thermal controller](../examples/thermal/control.cadlo). Cover `struct`, exported and ordinary functions, annotations, calls, field access, assignments, `if … else if … else { … }`, and tuple returns.
+1. Parse the [thermal controller](../examples/thermal/control.cadlo). Cover `block`, `input`, `output`, `var`, `step`, `export … every`, `struct`, exported and ordinary functions, annotations, calls, field access, assignments, `if … else if … else { … }`, and tuple returns.
 2. Verify AST shape and source spans for representative expressions, plus recovery on an incomplete condition, a missing closing parenthesis, and a missing `}`. Include a later declaration that still parses after a recoverable error.
 3. Grow into the [numerical examples](../examples/numerical-comparison/README.md). Define and test how line breaks and spaces separate entries in matrix literals, how decimal points interact with dotted operators, and how range syntax differs from a type annotation. Keep behavior aligned with Julia for the supported subset and document deliberate differences. [Julia array literals](https://docs.julialang.org/en/v1/manual/arrays/)
