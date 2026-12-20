@@ -7,28 +7,28 @@ The name comes from **cad**ence and **lo**op, the two things every sampled contr
 ```text
 import std.Control
 
-module ThermalController
+module ThermalController {
     public State, Input, init, step
 
-    struct State
-        integral::F64
-    end
+    struct State {
+        integral: F64
+    }
 
-    struct Input
-        temperature_c::F64
-        setpoint_c::F64
-    end
+    struct Input {
+        temperature_c: F64
+        setpoint_c: F64
+    }
 
-    function init() -> State
+    fn init() -> State {
         return State(0.0)
-    end
+    }
 
-    function step(previous::State, input::Input) -> (State, F64)
+    fn step(previous: State, input: Input) -> (State, F64) {
         config = Control.PI(0.12, 0.02, 1.0, 0.0, 1.0)
         integral, heater = Control.pi_clamp(config, previous.integral, input.setpoint_c - input.temperature_c)
         return (State(integral), heater)
-    end
-end
+    }
+}
 ```
 
 Cadlo covers the algorithm and logic layer of firmware, starting with mechatronic control: PI and PID loops, filters and the mode logic around them. Drivers, interrupts and task scheduling stay in your firmware, which calls the generated `init` and `step` functions at its own rate.
@@ -62,6 +62,7 @@ The [getting-started guide](docs/getting-started.md) takes about 15 minutes: wri
 | `cadlo emit-rust FILE --output FILE.rs` | Generate a Rust library with the controller's `init` and `step`. |
 | `cadlo build FILE --output EXE` | Build a native executable from a program through Cargo. |
 | `cadlo plot TRACE.csv` | Plot a CSV trace as HTML or SVG. |
+| `cadlo fmt --migrate PATH...` | Rewrite 0.1 sources (`end`, `function`, `x::T`, `Vec{F64, 3}`) to the current braces syntax, in place. Running it twice changes nothing. |
 
 Run `cadlo --help` for every option.
 

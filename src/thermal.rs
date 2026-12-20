@@ -32,7 +32,7 @@ pub fn replay(program: &Program, csv: &str) -> Result<String, String> {
     } else if input.fields == [sensor, temperature] {
         true
     } else {
-        return Err("Input must contain temperature_c::F64 and sensor_ok::Bool".into());
+        return Err("Input must contain temperature_c: F64 and sensor_ok: Bool".into());
     };
     if input.name != "Input" {
         return Err("step must take an Input record".into());

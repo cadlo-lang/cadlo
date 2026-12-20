@@ -1,11 +1,11 @@
-module Io
+module Io {
     public println, errorln
 
-    function println(message::String) -> Bool
+    fn println(message: String) -> Bool {
         return __host_print_line(message)
-    end
+    }
 
-    function errorln(message::String) -> Bool
+    fn errorln(message: String) -> Bool {
         return __host_error_line(message)
-    end
-end
+    }
+}
