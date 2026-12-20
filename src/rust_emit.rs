@@ -203,6 +203,7 @@ impl Emitter<'_> {
         match ty {
             Type::Bool => "::core::primitive::bool".into(),
             Type::I64 => "::core::primitive::i64".into(),
+            Type::F32 => "::core::primitive::f32".into(),
             Type::F64 => "::core::primitive::f64".into(),
             Type::Duration => "Duration".into(),
             Type::Instant => "Instant".into(),
@@ -327,6 +328,7 @@ impl Emitter<'_> {
             ExprKind::Bool(value) => value.to_string(),
             ExprKind::I64(i64::MIN) => "::core::primitive::i64::MIN".into(),
             ExprKind::I64(value) => format!("{value}_i64"),
+            ExprKind::F32(value) => format!("{value:?}_f32"),
             ExprKind::F64(value) => format!("{value:?}_f64"),
             ExprKind::Duration(value) => format!("Duration({value}_i64)"),
             ExprKind::Nanoseconds(value) => format!("{}.0", self.operand(value)),
@@ -387,13 +389,23 @@ impl Emitter<'_> {
                 )
             }
             ExprKind::Math(operation, value) => {
+                let primitive = if value.ty == Type::F32 { "f32" } else { "f64" };
                 format!(
-                    "::core::primitive::f64::{}({})",
+                    "::core::primitive::{primitive}::{}({})",
                     operation.name(),
                     self.expr(value)
                 )
             }
             ExprKind::ToF64(value) => format!("{} as ::core::primitive::f64", self.operand(value)),
+            ExprKind::ToF32(value) => format!("{} as ::core::primitive::f32", self.operand(value)),
+            ExprKind::Abs(value) => match value.ty {
+                Type::I64 => format!(
+                    "{}.checked_abs().expect(\"Cadlo I64 overflow\")",
+                    self.operand(value)
+                ),
+                Type::F32 => format!("::core::primitive::f32::abs({})", self.expr(value)),
+                _ => format!("::core::primitive::f64::abs({})", self.expr(value)),
+            },
             ExprKind::Length(value) => format!("{}.len() as i64", self.borrowable(value)),
             ExprKind::Host(operation, values) => format!("__cadlo_host::{}({})", operation.name(), values.iter().map(|value| self.expr(value)).collect::<Vec<_>>().join(", ")),
             ExprKind::Unary(Unary::Neg, value) if value.ty == Type::I64 => {
@@ -484,6 +496,8 @@ impl Emitter<'_> {
             | ExprKind::Binary(..)
             | ExprKind::Record(..)
             | ExprKind::ToF64(..)
+            | ExprKind::ToF32(..)
+            | ExprKind::Abs(..)
             | ExprKind::Length(..)
             | ExprKind::Index(..) => {
                 format!("({text})")

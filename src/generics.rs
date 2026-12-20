@@ -1,0 +1,1000 @@
+use crate::project::Project;
+use crate::syntax::{
+    Binary, Block, Diagnostic, Expr, ExprKind, Function, Instance, Name, Scope, Span, Stmt,
+    TypeRef, Unary,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+pub fn specialize(project: &mut Project) -> Result<(), Diagnostic> {
+    let config = load_config_types(&project.root)?;
+    for file in 0..project.sources.len() {
+        specialize_scope(project, file, None, &config)?;
+        let modules = project.sources[file]
+            .ast
+            .modules
+            .iter()
+            .map(|module| module.name.text.clone())
+            .collect::<Vec<_>>();
+        for module in modules {
+            specialize_scope(project, file, Some(module), &config)?;
+        }
+    }
+    specialize_functions(project)?;
+    Ok(())
+}
+
+fn specialize_scope(
+    project: &mut Project,
+    file: usize,
+    module: Option<String>,
+    config: &BTreeMap<String, TypeRef>,
+) -> Result<(), Diagnostic> {
+    let mut pending = Vec::new();
+    {
+        let scope = scope(project, file, module.as_deref());
+        for block in &scope.blocks {
+            for instance in &block.instances {
+                pending.push((block.name.text.clone(), instance.clone()));
+            }
+        }
+        for export in &scope.exports {
+            if let Some(block) = scope
+                .blocks
+                .iter()
+                .find(|block| block.name.text == export.name.text)
+            {
+                if !block.type_params.is_empty() {
+                    pending.push((
+                        block.name.text.clone(),
+                        Instance {
+                            name: export.name.clone(),
+                            ty: export.name.clone(),
+                            type_args: block
+                                .type_params
+                                .iter()
+                                .map(|param| TypeRef::Named(param.name.clone()))
+                                .collect(),
+                            arguments: Vec::new(),
+                            span: export.span,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    let mut specialized = BTreeMap::<String, Block>::new();
+    for (owner, instance) in pending {
+        let Some(target) = find_block(project, file, module.as_deref(), &instance.ty) else {
+            continue;
+        };
+        if target.type_params.is_empty() {
+            if !instance.type_args.is_empty() {
+                return Err(Diagnostic::new(
+                    "E0222",
+                    instance.span,
+                    format!("block '{}' takes no type arguments", target.name.text),
+                ));
+            }
+            continue;
+        }
+        let owner_block = scope(project, file, module.as_deref())
+            .blocks
+            .iter()
+            .find(|block| block.name.text == owner)
+            .cloned();
+        let mut maps = config.clone();
+        if let Some(owner_block) = &owner_block {
+            for (name, ty) in &owner_block.types {
+                maps.insert(name.text.clone(), ty.clone());
+            }
+        }
+        let args = resolve_args(&target, &instance, &maps)?;
+        let name = specialized_name(&target.name.text, &args);
+        if !specialized.contains_key(&name) {
+            specialized.insert(name.clone(), instantiate(&target, &args, &name)?);
+        }
+        rewrite_instance(
+            project,
+            file,
+            module.as_deref(),
+            &owner,
+            &instance.name.text,
+            &name,
+        );
+    }
+    {
+        let scope = scope_mut(project, file, module.as_deref());
+        let exported = scope
+            .exports
+            .iter()
+            .map(|export| export.name.text.clone())
+            .collect::<Vec<_>>();
+        scope.blocks.retain(|block| block.type_params.is_empty());
+        for (name, mut block) in specialized {
+            if let Some(export) = exported
+                .iter()
+                .find(|export| name == **export || name.starts_with(&format!("{export}_")))
+            {
+                if name.starts_with(&format!("{export}_"))
+                    && !scope
+                        .blocks
+                        .iter()
+                        .any(|existing| existing.name.text == *export)
+                {
+                    block.name.text = export.clone();
+                    for other in scope.blocks.iter_mut() {
+                        for instance in &mut other.instances {
+                            if instance.ty.text == name {
+                                instance.ty.text = export.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            if scope
+                .blocks
+                .iter()
+                .any(|existing| existing.name.text == block.name.text)
+            {
+                continue;
+            }
+            scope.blocks.push(block);
+        }
+    }
+    Ok(())
+}
+
+fn resolve_args(
+    target: &Block,
+    instance: &Instance,
+    maps: &BTreeMap<String, TypeRef>,
+) -> Result<Vec<TypeRef>, Diagnostic> {
+    let mut args = instance.type_args.clone();
+    if args.is_empty() {
+        for param in &target.type_params {
+            if let Some(ty) = maps.get(&param.name.text) {
+                args.push(ty.clone());
+            }
+        }
+    }
+    if args.len() != target.type_params.len() {
+        return Err(Diagnostic::new(
+            "E0222",
+            instance.span,
+            format!(
+                "block '{}' expects {} type argument{}",
+                target.name.text,
+                target.type_params.len(),
+                if target.type_params.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+        ));
+    }
+    let mut resolved = Vec::new();
+    for (param, arg) in target.type_params.iter().zip(args) {
+        let arg = resolve_map(arg, maps);
+        check_bound(param.bound.text.as_str(), &arg, instance.span)?;
+        resolved.push(arg);
+    }
+    Ok(resolved)
+}
+
+fn resolve_map(ty: TypeRef, maps: &BTreeMap<String, TypeRef>) -> TypeRef {
+    match ty {
+        TypeRef::Named(name) => maps
+            .get(&name.text)
+            .cloned()
+            .unwrap_or(TypeRef::Named(name)),
+        TypeRef::Apply(name, args) => TypeRef::Apply(
+            name,
+            args.into_iter().map(|arg| resolve_map(arg, maps)).collect(),
+        ),
+        TypeRef::Tuple(items) => TypeRef::Tuple(
+            items
+                .into_iter()
+                .map(|item| resolve_map(item, maps))
+                .collect(),
+        ),
+        TypeRef::Vector(item, size) => TypeRef::Vector(Box::new(resolve_map(*item, maps)), size),
+        TypeRef::List(item) => TypeRef::List(Box::new(resolve_map(*item, maps))),
+    }
+}
+
+fn check_bound(bound: &str, arg: &TypeRef, span: Span) -> Result<(), Diagnostic> {
+    if bound != "Real" {
+        return Err(Diagnostic::new(
+            "E0222",
+            span,
+            format!("unknown type bound '{bound}'"),
+        ));
+    }
+    match arg {
+        TypeRef::Named(name) if matches!(name.text.as_str(), "F32" | "F64" | "I64") => Ok(()),
+        TypeRef::Named(name) => Err(Diagnostic::new(
+            "E0222",
+            name.span,
+            format!("type '{}' does not implement Real", name.text),
+        )),
+        _ => Err(Diagnostic::new(
+            "E0222",
+            span,
+            "a Real type argument must be F32, F64, or I64",
+        )),
+    }
+}
+
+fn instantiate(block: &Block, args: &[TypeRef], name: &str) -> Result<Block, Diagnostic> {
+    let mut map = BTreeMap::new();
+    for (param, arg) in block.type_params.iter().zip(args) {
+        map.insert(param.name.text.clone(), arg.clone());
+    }
+    let mut block = block.clone();
+    block.name.text = name.into();
+    block.type_params.clear();
+    subst_block(&mut block, &map);
+    Ok(block)
+}
+
+fn specialized_name(base: &str, args: &[TypeRef]) -> String {
+    let mut name = base.to_owned();
+    for arg in args {
+        name.push('_');
+        name.push_str(&type_label(arg));
+    }
+    name
+}
+
+fn type_label(ty: &TypeRef) -> String {
+    match ty {
+        TypeRef::Named(name) => name.text.replace('.', "_"),
+        TypeRef::Apply(name, args) => {
+            let mut text = name.text.replace('.', "_");
+            for arg in args {
+                text.push('_');
+                text.push_str(&type_label(arg));
+            }
+            text
+        }
+        TypeRef::Tuple(_) | TypeRef::Vector(_, _) | TypeRef::List(_) => "T".into(),
+    }
+}
+
+fn subst_block(block: &mut Block, map: &BTreeMap<String, TypeRef>) {
+    for port in block
+        .params
+        .iter_mut()
+        .chain(&mut block.inputs)
+        .chain(&mut block.outputs)
+        .chain(&mut block.vars)
+    {
+        subst_type(&mut port.ty, map);
+        if let Some(default) = &mut port.default {
+            subst_expr(default, map);
+        }
+    }
+    if let Some(init) = &mut block.init {
+        subst_stmts(init, map);
+    }
+    if let Some(step) = &mut block.step {
+        subst_stmts(step, map);
+    }
+    for state in &mut block.states {
+        for body in [&mut state.entry, &mut state.during, &mut state.exit]
+            .into_iter()
+            .flatten()
+        {
+            subst_stmts(body, map);
+        }
+        for chain in &mut state.transitions {
+            for arm in &mut chain.arms {
+                subst_expr(&mut arm.guard, map);
+                subst_stmts(&mut arm.action, map);
+            }
+        }
+    }
+    for chain in &mut block.any_transitions {
+        for arm in &mut chain.arms {
+            subst_expr(&mut arm.guard, map);
+            subst_stmts(&mut arm.action, map);
+        }
+    }
+}
+
+fn subst_type(ty: &mut TypeRef, map: &BTreeMap<String, TypeRef>) {
+    match ty {
+        TypeRef::Named(name) => {
+            if let Some(found) = map.get(&name.text) {
+                *ty = found.clone();
+            }
+        }
+        TypeRef::Apply(_, args) | TypeRef::Tuple(args) => {
+            for arg in args {
+                subst_type(arg, map);
+            }
+        }
+        TypeRef::Vector(item, _) | TypeRef::List(item) => subst_type(item, map),
+    }
+}
+
+fn subst_stmts(statements: &mut [Stmt], map: &BTreeMap<String, TypeRef>) {
+    for statement in statements {
+        match statement {
+            Stmt::Assign(_, value) | Stmt::Evaluate(value) | Stmt::Return(value) => {
+                subst_expr(value, map)
+            }
+            Stmt::For {
+                first, last, body, ..
+            } => {
+                subst_expr(first, map);
+                subst_expr(last, map);
+                subst_stmts(body, map);
+            }
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for (condition, body) in branches {
+                    subst_expr(condition, map);
+                    subst_stmts(body, map);
+                }
+                subst_stmts(otherwise, map);
+            }
+            Stmt::Match { value, arms } => {
+                subst_expr(value, map);
+                for arm in arms {
+                    subst_stmts(&mut arm.body, map);
+                }
+            }
+        }
+    }
+}
+
+fn subst_expr(expr: &mut Expr, map: &BTreeMap<String, TypeRef>) {
+    match &mut expr.kind {
+        ExprKind::Call(name, arguments) => {
+            if let Some(TypeRef::Named(ty)) = map.get(&name.text) {
+                name.text = ty.text.clone();
+            }
+            for (_, value) in arguments {
+                subst_expr(value, map);
+            }
+        }
+        ExprKind::Unit(inner, _) | ExprKind::Unary(_, inner) | ExprKind::Field(inner, _) => {
+            subst_expr(inner, map)
+        }
+        ExprKind::Index(base, index) | ExprKind::Binary(_, base, index) => {
+            subst_expr(base, map);
+            subst_expr(index, map);
+        }
+        ExprKind::Tuple(items) | ExprKind::Vector(items) => {
+            for item in items {
+                subst_expr(item, map);
+            }
+        }
+        ExprKind::After(inner) => subst_expr(inner, map),
+        _ => {}
+    }
+}
+
+fn specialize_functions(project: &mut Project) -> Result<(), Diagnostic> {
+    let mut generics = Vec::new();
+    for (file, source) in project.sources.iter().enumerate() {
+        for function in &source.ast.root.functions {
+            if !function.type_params.is_empty() {
+                generics.push((file, None::<String>, function.clone()));
+            }
+        }
+        for module in &source.ast.modules {
+            for function in &module.scope.functions {
+                if !function.type_params.is_empty() {
+                    generics.push((file, Some(module.name.text.clone()), function.clone()));
+                }
+            }
+        }
+    }
+    if generics.is_empty() {
+        return Ok(());
+    }
+    let mut created = Vec::new();
+    let mut added = 0;
+    loop {
+        for file in 0..project.sources.len() {
+            collect_function_instances(project, file, None, &generics, &mut created)?;
+            let modules = project.sources[file]
+                .ast
+                .modules
+                .iter()
+                .map(|module| module.name.text.clone())
+                .collect::<Vec<_>>();
+            for module in modules {
+                collect_function_instances(project, file, Some(module), &generics, &mut created)?;
+            }
+        }
+        if created.len() == added {
+            break;
+        }
+        for (file, module, function) in &created[added..] {
+            let scope = scope_mut(project, *file, module.as_deref());
+            if !scope
+                .functions
+                .iter()
+                .any(|existing| existing.name.text == function.name.text)
+            {
+                scope.functions.push(function.clone());
+            }
+        }
+        added = created.len();
+    }
+    for source in &mut project.sources {
+        source
+            .ast
+            .root
+            .functions
+            .retain(|function| function.type_params.is_empty());
+        for module in &mut source.ast.modules {
+            module
+                .scope
+                .functions
+                .retain(|function| function.type_params.is_empty());
+        }
+    }
+    Ok(())
+}
+
+fn collect_function_instances(
+    project: &mut Project,
+    file: usize,
+    module: Option<String>,
+    generics: &[(usize, Option<String>, Function)],
+    created: &mut Vec<(usize, Option<String>, Function)>,
+) -> Result<(), Diagnostic> {
+    let mut env = BTreeMap::new();
+    let functions = scope(project, file, module.as_deref()).functions.clone();
+    for function in &functions {
+        if !function.type_params.is_empty() {
+            continue;
+        }
+        env.clear();
+        for (name, ty) in &function.parameters {
+            env.insert(name.text.clone(), ty.clone());
+        }
+        rewrite_function_calls(
+            project,
+            file,
+            module.as_deref(),
+            function,
+            generics,
+            created,
+            &mut env,
+        )?;
+    }
+    let blocks = scope(project, file, module.as_deref()).blocks.clone();
+    for block in blocks {
+        env.clear();
+        for port in block
+            .params
+            .iter()
+            .chain(&block.inputs)
+            .chain(&block.outputs)
+            .chain(&block.vars)
+        {
+            env.insert(port.name.text.clone(), port.ty.clone());
+        }
+        env.insert(
+            "dt".into(),
+            TypeRef::Named(Name {
+                text: block_real_type(&block).into(),
+                span: block.name.span,
+            }),
+        );
+        if let Some(init) = &block.init {
+            let init = rewrite_stmts(&mut RewriteCtx { generics, created }, init, &mut env, None)?;
+            if let Some(target) = scope_mut(project, file, module.as_deref())
+                .blocks
+                .iter_mut()
+                .find(|item| item.name.text == block.name.text)
+            {
+                target.init = Some(init);
+            }
+        }
+        if let Some(step) = &block.step {
+            let step = rewrite_stmts(&mut RewriteCtx { generics, created }, step, &mut env, None)?;
+            if let Some(target) = scope_mut(project, file, module.as_deref())
+                .blocks
+                .iter_mut()
+                .find(|item| item.name.text == block.name.text)
+            {
+                target.step = Some(step);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rewrite_function_calls(
+    project: &mut Project,
+    file: usize,
+    module: Option<&str>,
+    function: &Function,
+    generics: &[(usize, Option<String>, Function)],
+    created: &mut Vec<(usize, Option<String>, Function)>,
+    env: &mut BTreeMap<String, TypeRef>,
+) -> Result<(), Diagnostic> {
+    let body = rewrite_stmts(
+        &mut RewriteCtx { generics, created },
+        &function.body,
+        env,
+        Some(&function.result),
+    )?;
+    if let Some(existing) = scope_mut(project, file, module)
+        .functions
+        .iter_mut()
+        .find(|item| item.name.text == function.name.text)
+    {
+        existing.body = body;
+    }
+    Ok(())
+}
+
+struct RewriteCtx<'a> {
+    generics: &'a [(usize, Option<String>, Function)],
+    created: &'a mut Vec<(usize, Option<String>, Function)>,
+}
+
+fn rewrite_stmts(
+    ctx: &mut RewriteCtx<'_>,
+    statements: &[Stmt],
+    env: &mut BTreeMap<String, TypeRef>,
+    result: Option<&TypeRef>,
+) -> Result<Vec<Stmt>, Diagnostic> {
+    let mut rewritten = Vec::new();
+    for statement in statements {
+        rewritten.push(rewrite_stmt(ctx, statement, env, result)?);
+    }
+    Ok(rewritten)
+}
+
+fn rewrite_stmt(
+    ctx: &mut RewriteCtx<'_>,
+    statement: &Stmt,
+    env: &mut BTreeMap<String, TypeRef>,
+    result: Option<&TypeRef>,
+) -> Result<Stmt, Diagnostic> {
+    Ok(match statement {
+        Stmt::Assign(names, value) => {
+            let expected = names.first().and_then(|name| env.get(&name.text)).cloned();
+            let value = rewrite_expr(ctx, value, env, expected.as_ref())?;
+            if let [name] = names.as_slice() {
+                if let Some(ty) = infer_expr(&value, env) {
+                    env.insert(name.text.clone(), ty);
+                }
+            }
+            Stmt::Assign(names.clone(), value)
+        }
+        Stmt::Evaluate(value) => Stmt::Evaluate(rewrite_expr(ctx, value, env, None)?),
+        Stmt::Return(value) => Stmt::Return(rewrite_expr(ctx, value, env, result)?),
+        Stmt::For {
+            index,
+            first,
+            last,
+            body,
+        } => Stmt::For {
+            index: index.clone(),
+            first: rewrite_expr(ctx, first, env, None)?,
+            last: rewrite_expr(ctx, last, env, None)?,
+            body: rewrite_stmts(ctx, body, env, result)?,
+        },
+        Stmt::If {
+            branches,
+            otherwise,
+        } => {
+            let mut rewritten = Vec::new();
+            for (condition, body) in branches {
+                rewritten.push((
+                    rewrite_expr(ctx, condition, env, None)?,
+                    rewrite_stmts(ctx, body, env, result)?,
+                ));
+            }
+            Stmt::If {
+                branches: rewritten,
+                otherwise: rewrite_stmts(ctx, otherwise, env, result)?,
+            }
+        }
+        Stmt::Match { value, arms } => {
+            let mut rewritten = Vec::new();
+            for arm in arms {
+                let mut arm = arm.clone();
+                arm.body = rewrite_stmts(ctx, &arm.body, env, result)?;
+                rewritten.push(arm);
+            }
+            Stmt::Match {
+                value: rewrite_expr(ctx, value, env, None)?,
+                arms: rewritten,
+            }
+        }
+    })
+}
+
+fn rewrite_expr(
+    ctx: &mut RewriteCtx<'_>,
+    expr: &Expr,
+    env: &BTreeMap<String, TypeRef>,
+    expected: Option<&TypeRef>,
+) -> Result<Expr, Diagnostic> {
+    let mut expr = expr.clone();
+    match &mut expr.kind {
+        ExprKind::Call(name, arguments) => {
+            for (_, value) in arguments.iter_mut() {
+                *value = rewrite_expr(ctx, value, env, None)?;
+            }
+            if let Some((generic_file, generic_module, generic)) =
+                ctx.generics.iter().find(|(_, _, function)| {
+                    function.name.text == name.text
+                        || name
+                            .text
+                            .rsplit_once('.')
+                            .is_some_and(|(_, member)| member == function.name.text)
+                })
+            {
+                let args = infer_type_args(generic, arguments, env, expected, name.span)?;
+                let specialized = specialized_name(&generic.name.text, &args);
+                instantiate_function(
+                    generic,
+                    &args,
+                    &specialized,
+                    ctx.created,
+                    *generic_file,
+                    generic_module.clone(),
+                )?;
+                if let Some((_, member)) = name.text.rsplit_once('.') {
+                    let prefix = name.text.trim_end_matches(member);
+                    name.text = format!("{prefix}{specialized}");
+                } else {
+                    name.text = specialized;
+                }
+            }
+        }
+        ExprKind::Unit(inner, _) | ExprKind::Unary(_, inner) | ExprKind::Field(inner, _) => {
+            **inner = rewrite_expr(ctx, inner, env, expected)?;
+        }
+        ExprKind::Index(base, index) | ExprKind::Binary(_, base, index) => {
+            **base = rewrite_expr(ctx, base, env, None)?;
+            **index = rewrite_expr(ctx, index, env, None)?;
+        }
+        ExprKind::Tuple(items) | ExprKind::Vector(items) => {
+            for item in items {
+                *item = rewrite_expr(ctx, item, env, None)?;
+            }
+        }
+        ExprKind::After(inner) => {
+            **inner = rewrite_expr(ctx, inner, env, None)?;
+        }
+        _ => {}
+    }
+    Ok(expr)
+}
+
+fn instantiate_function(
+    generic: &Function,
+    args: &[TypeRef],
+    name: &str,
+    created: &mut Vec<(usize, Option<String>, Function)>,
+    file: usize,
+    module: Option<String>,
+) -> Result<(), Diagnostic> {
+    if created
+        .iter()
+        .any(|(_, _, function)| function.name.text == name)
+    {
+        return Ok(());
+    }
+    let mut map = BTreeMap::new();
+    for (param, arg) in generic.type_params.iter().zip(args) {
+        check_bound(param.bound.text.as_str(), arg, generic.name.span)?;
+        map.insert(param.name.text.clone(), arg.clone());
+    }
+    let mut function = generic.clone();
+    function.name.text = name.into();
+    function.type_params.clear();
+    for (_, ty) in &mut function.parameters {
+        subst_type(ty, &map);
+    }
+    subst_type(&mut function.result, &map);
+    subst_stmts(&mut function.body, &map);
+    created.push((file, module, function));
+    Ok(())
+}
+
+fn infer_type_args(
+    generic: &Function,
+    arguments: &[(Option<Name>, Expr)],
+    env: &BTreeMap<String, TypeRef>,
+    expected: Option<&TypeRef>,
+    span: Span,
+) -> Result<Vec<TypeRef>, Diagnostic> {
+    let mut inferred = BTreeMap::new();
+    for ((_, argument), (_, ty)) in arguments.iter().zip(&generic.parameters) {
+        if is_numeric_literal(argument) {
+            continue;
+        }
+        if let Some(actual) = infer_expr(argument, env) {
+            unify(ty, &actual, generic, &mut inferred);
+        }
+    }
+    if let Some(expected) = expected {
+        unify(&generic.result, expected, generic, &mut inferred);
+    }
+    for ((_, argument), (_, ty)) in arguments.iter().zip(&generic.parameters) {
+        if !is_numeric_literal(argument) {
+            continue;
+        }
+        if let Some(actual) = infer_expr(argument, env) {
+            unify(ty, &actual, generic, &mut inferred);
+        }
+    }
+    let mut args = Vec::new();
+    for param in &generic.type_params {
+        let Some(ty) = inferred.get(&param.name.text) else {
+            return Err(Diagnostic::new(
+                "E0222",
+                span,
+                format!(
+                    "cannot infer type argument '{}' for '{}'",
+                    param.name.text, generic.name.text
+                ),
+            ));
+        };
+        args.push(ty.clone());
+    }
+    Ok(args)
+}
+
+fn unify(
+    pattern: &TypeRef,
+    actual: &TypeRef,
+    generic: &Function,
+    inferred: &mut BTreeMap<String, TypeRef>,
+) {
+    match pattern {
+        TypeRef::Named(name)
+            if generic
+                .type_params
+                .iter()
+                .any(|item| item.name.text == name.text) =>
+        {
+            inferred
+                .entry(name.text.clone())
+                .or_insert_with(|| actual.clone());
+        }
+        TypeRef::Apply(_, params) => {
+            if let TypeRef::Apply(_, args) = actual {
+                for (param, arg) in params.iter().zip(args) {
+                    unify(param, arg, generic, inferred);
+                }
+            }
+        }
+        TypeRef::Tuple(params) => {
+            if let TypeRef::Tuple(args) = actual {
+                for (param, arg) in params.iter().zip(args) {
+                    unify(param, arg, generic, inferred);
+                }
+            }
+        }
+        TypeRef::Vector(param, _) => {
+            if let TypeRef::Vector(arg, _) = actual {
+                unify(param, arg, generic, inferred);
+            }
+        }
+        TypeRef::List(param) => {
+            if let TypeRef::List(arg) = actual {
+                unify(param, arg, generic, inferred);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_numeric_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::I64(_) | ExprKind::F32(_) | ExprKind::F64(_) => true,
+        ExprKind::Unary(Unary::Neg, inner) => is_numeric_literal(inner),
+        _ => false,
+    }
+}
+
+fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>) -> Option<TypeRef> {
+    match &expr.kind {
+        ExprKind::Name(name) => env.get(&name.text).cloned(),
+        ExprKind::I64(_) => Some(named("I64", expr.span)),
+        ExprKind::F32(_) => Some(named("F32", expr.span)),
+        ExprKind::F64(_) => Some(named("F64", expr.span)),
+        ExprKind::Bool(_) => Some(named("Bool", expr.span)),
+        ExprKind::Unary(Unary::Neg, inner) => infer_expr(inner, env),
+        ExprKind::Binary(Binary::Add | Binary::Sub | Binary::Mul | Binary::Div, left, right) => {
+            infer_expr(left, env).or_else(|| infer_expr(right, env))
+        }
+        ExprKind::Call(name, _) if matches!(name.text.as_str(), "F32" | "F64" | "I64") => {
+            Some(named(&name.text, expr.span))
+        }
+        _ => None,
+    }
+}
+
+fn block_real_type(block: &Block) -> &'static str {
+    let mut found = BTreeSet::new();
+    for port in block
+        .params
+        .iter()
+        .chain(&block.inputs)
+        .chain(&block.outputs)
+        .chain(&block.vars)
+    {
+        if let TypeRef::Named(name) = &port.ty {
+            if matches!(name.text.as_str(), "F32" | "F64") {
+                found.insert(name.text.as_str());
+            }
+        }
+    }
+    if found.len() == 1 && found.contains("F32") {
+        "F32"
+    } else {
+        "F64"
+    }
+}
+
+fn rewrite_instance(
+    project: &mut Project,
+    file: usize,
+    module: Option<&str>,
+    owner: &str,
+    instance: &str,
+    specialized: &str,
+) {
+    let scope = scope_mut(project, file, module);
+    if let Some(block) = scope
+        .blocks
+        .iter_mut()
+        .find(|block| block.name.text == owner)
+    {
+        if let Some(item) = block
+            .instances
+            .iter_mut()
+            .find(|item| item.name.text == instance)
+        {
+            item.ty.text = specialized.into();
+            item.type_args.clear();
+        }
+    }
+}
+
+fn find_block(project: &Project, file: usize, module: Option<&str>, name: &Name) -> Option<Block> {
+    if let Some((prefix, member)) = name.text.split_once('.') {
+        let source = &project.sources[file];
+        let imported = source
+            .ast
+            .imports
+            .iter()
+            .zip(&source.imports)
+            .find(|(import, _)| import.module.text == prefix)
+            .map(|(_, file)| *file)?;
+        return project.sources[imported]
+            .ast
+            .modules
+            .iter()
+            .find(|module| module.name.text == prefix)
+            .and_then(|module| {
+                module
+                    .scope
+                    .blocks
+                    .iter()
+                    .find(|block| block.name.text == member)
+                    .cloned()
+            })
+            .or_else(|| {
+                project.sources[imported]
+                    .ast
+                    .root
+                    .blocks
+                    .iter()
+                    .find(|block| block.name.text == member)
+                    .cloned()
+            });
+    }
+    scope(project, file, module)
+        .blocks
+        .iter()
+        .find(|block| block.name.text == name.text)
+        .cloned()
+}
+
+fn load_config_types(root: &Path) -> Result<BTreeMap<String, TypeRef>, Diagnostic> {
+    let mut types = BTreeMap::new();
+    if root.as_os_str().is_empty() {
+        return Ok(types);
+    }
+    let mut candidates = Vec::new();
+    if let Some(directory) = root.parent() {
+        candidates.push(directory.join("Cadlo.toml"));
+        candidates.push(root.with_extension("host.toml"));
+    }
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&path).map_err(|error| {
+            Diagnostic::new(
+                "E0110",
+                Span { start: 0, end: 0 },
+                format!("{}: {error}", path.display()),
+            )
+        })?;
+        let table = text.parse::<toml::Table>().map_err(|error| {
+            Diagnostic::new(
+                "E0110",
+                Span { start: 0, end: 0 },
+                format!("{}: {error}", path.display()),
+            )
+        })?;
+        if let Some(entries) = table.get("types").and_then(toml::Value::as_table) {
+            for (name, value) in entries {
+                let Some(text) = value.as_str() else {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        Span { start: 0, end: 0 },
+                        format!("{}: type '{name}' needs a type name", path.display()),
+                    ));
+                };
+                types.insert(
+                    name.clone(),
+                    TypeRef::Named(Name {
+                        text: text.into(),
+                        span: Span { start: 0, end: 0 },
+                    }),
+                );
+            }
+        }
+    }
+    Ok(types)
+}
+
+fn scope<'a>(project: &'a Project, file: usize, module: Option<&str>) -> &'a Scope {
+    match module {
+        Some(module) => {
+            &project.sources[file]
+                .ast
+                .modules
+                .iter()
+                .find(|item| item.name.text == module)
+                .expect("module")
+                .scope
+        }
+        None => &project.sources[file].ast.root,
+    }
+}
+
+fn scope_mut<'a>(project: &'a mut Project, file: usize, module: Option<&str>) -> &'a mut Scope {
+    match module {
+        Some(module) => {
+            &mut project.sources[file]
+                .ast
+                .modules
+                .iter_mut()
+                .find(|item| item.name.text == module)
+                .expect("module")
+                .scope
+        }
+        None => &mut project.sources[file].ast.root,
+    }
+}
+
+fn named(text: &str, span: Span) -> TypeRef {
+    TypeRef::Named(Name {
+        text: text.into(),
+        span,
+    })
+}

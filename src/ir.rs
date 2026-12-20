@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Type {
     Bool,
     I64,
+    F32,
     F64,
     Duration,
     Instant,
@@ -100,6 +101,7 @@ pub enum ExprKind {
     Local(usize),
     Bool(bool),
     I64(i64),
+    F32(f32),
     F64(f64),
     Duration(i64),
     Nanoseconds(Box<Expr>),
@@ -116,6 +118,8 @@ pub enum ExprKind {
     Call(usize, Vec<Expr>),
     Math(Math, Box<Expr>),
     ToF64(Box<Expr>),
+    ToF32(Box<Expr>),
+    Abs(Box<Expr>),
     Length(Box<Expr>),
     Host(Host, Vec<Expr>),
     Unary(Unary, Box<Expr>),
@@ -220,6 +224,14 @@ impl Math {
             Self::Sqrt => value.sqrt(),
         }
     }
+
+    pub fn apply32(self, value: f32) -> f32 {
+        match self {
+            Self::Sin => value.sin(),
+            Self::Cos => value.cos(),
+            Self::Sqrt => value.sqrt(),
+        }
+    }
 }
 
 impl Program {
@@ -259,7 +271,7 @@ impl Program {
             Type::Enum(index) => self.enums[*index].payloads.iter().all(Vec::is_empty),
             Type::Tuple(items) => items.iter().all(|ty| self.is_copy(ty)),
             Type::Vector(item, _) => self.is_copy(item),
-            Type::Bool | Type::I64 | Type::F64 | Type::Duration | Type::Instant => true,
+            Type::Bool | Type::I64 | Type::F32 | Type::F64 | Type::Duration | Type::Instant => true,
         }
     }
 
@@ -367,7 +379,7 @@ impl Program {
                 .find_map(|ty| self.controller_host_type(ty)),
             Type::Tuple(items) => items.iter().find_map(|ty| self.controller_host_type(ty)),
             Type::Vector(item, _) => self.controller_host_type(item),
-            Type::Bool | Type::I64 | Type::F64 | Type::Duration | Type::Instant => None,
+            Type::Bool | Type::I64 | Type::F32 | Type::F64 | Type::Duration | Type::Instant => None,
         }
     }
 
@@ -407,6 +419,7 @@ impl Program {
         match ty {
             Type::Bool => "Bool".into(),
             Type::I64 => "I64".into(),
+            Type::F32 => "F32".into(),
             Type::F64 => "F64".into(),
             Type::Duration => "Duration".into(),
             Type::Instant => "Instant".into(),
@@ -496,12 +509,21 @@ fn time_or_numeric_binary(
         }
         Binary::Sub if *left == Type::Instant => (Type::Instant, Type::Instant, Type::Duration),
         Binary::Add if *left == Type::Instant => (Type::Instant, Type::Duration, Type::Instant),
+        Binary::Div if *left == Type::F32 => (Type::F32, Type::F32, Type::F32),
         Binary::Div => (Type::F64, Type::F64, Type::F64),
         _ if *left == Type::I64 => (
             Type::I64,
             Type::I64,
             match op {
                 Binary::Add | Binary::Sub | Binary::Mul | Binary::Div => Type::I64,
+                _ => Type::Bool,
+            },
+        ),
+        _ if *left == Type::F32 => (
+            Type::F32,
+            Type::F32,
+            match op {
+                Binary::Add | Binary::Sub | Binary::Mul | Binary::Div => Type::F32,
                 _ => Type::Bool,
             },
         ),
@@ -637,6 +659,7 @@ pub fn check(
     controller_profile: bool,
     block: Option<&str>,
 ) -> Result<Program, Diagnostic> {
+    crate::generics::specialize(project)?;
     let lowered = crate::blocks::lower(project, block)?;
     let mut program = Program {
         records: Vec::new(),
@@ -660,6 +683,7 @@ pub fn check(
         for (name, ty) in [
             ("Bool", Type::Bool),
             ("I64", Type::I64),
+            ("F32", Type::F32),
             ("F64", Type::F64),
             ("Duration", Type::Duration),
             ("Instant", Type::Instant),
@@ -734,6 +758,7 @@ pub fn check(
                 value.kind,
                 syntax::ExprKind::Bool(_)
                     | syntax::ExprKind::I64(_)
+                    | syntax::ExprKind::F32(_)
                     | syntax::ExprKind::F64(_)
                     | syntax::ExprKind::Duration(_)
                     | syntax::ExprKind::String(_)
@@ -1023,6 +1048,11 @@ fn resolve_type(
                 format!("unknown type '{}'", name.text),
             )),
         },
+        syntax::TypeRef::Apply(name, _) => Err(Diagnostic::new(
+            "E0101",
+            name.span,
+            format!("unknown type '{}'", name.text),
+        )),
     }
 }
 
@@ -1042,6 +1072,7 @@ fn type_dependencies(ty: &Type, record_count: usize, edges: &mut BTreeSet<usize>
         Type::Vector(item, _) => type_dependencies(item, record_count, edges),
         Type::Bool
         | Type::I64
+        | Type::F32
         | Type::F64
         | Type::Duration
         | Type::Instant
@@ -1167,8 +1198,11 @@ impl Checker<'_> {
         };
         match statement {
             S::Assign(names, value) => {
-                let checked = self.expr(value, initialized)?;
+                let mut checked = self.expr(value, initialized)?;
                 if let [name] = names.as_slice() {
+                    if let Some(&slot) = self.slots.get(&name.text) {
+                        checked = self.coerce(checked, &self.locals[slot].clone())?;
+                    }
                     let slot = self.assign_slot(name, &checked.ty, value.span)?;
                     initialized.insert(slot);
                     return Ok(Stmt::Assign(slot, checked));
@@ -1233,7 +1267,8 @@ impl Checker<'_> {
             }
             S::Return(value) => {
                 let checked = self.expr(value, initialized)?;
-                self.require(value.span, self.result, &checked.ty)?;
+                let expected = self.result.clone();
+                let checked = self.coerce(checked, &expected)?;
                 *flow = None;
                 Ok(Stmt::Return(checked))
             }
@@ -1392,6 +1427,65 @@ impl Checker<'_> {
         Ok(())
     }
 
+    fn coerce(&self, expr: Expr, expected: &Type) -> Result<Expr, Diagnostic> {
+        if &expr.ty == expected {
+            return Ok(expr);
+        }
+        let span = expr.span;
+        match (expected, &expr.kind, &expr.ty) {
+            (Type::F32, ExprKind::I64(value), _) => Ok(Expr {
+                kind: ExprKind::F32(*value as f32),
+                ty: Type::F32,
+                span,
+            }),
+            (Type::F32, ExprKind::F32(value), _) => Ok(Expr {
+                kind: ExprKind::F32(*value),
+                ty: Type::F32,
+                span,
+            }),
+            (Type::F32, ExprKind::F64(value), _) => Ok(Expr {
+                kind: ExprKind::F32(*value as f32),
+                ty: Type::F32,
+                span,
+            }),
+            (Type::F64, ExprKind::I64(value), _) => Ok(Expr {
+                kind: ExprKind::F64(*value as f64),
+                ty: Type::F64,
+                span,
+            }),
+            (Type::F32, ExprKind::Unary(Unary::Neg, inner), _) => {
+                let kind = match inner.kind {
+                    ExprKind::I64(value) => ExprKind::F32(-(value as f32)),
+                    ExprKind::F64(value) => ExprKind::F32(-(value as f32)),
+                    _ => {
+                        self.require(span, expected, &expr.ty)?;
+                        return Ok(expr);
+                    }
+                };
+                Ok(Expr {
+                    kind,
+                    ty: Type::F32,
+                    span,
+                })
+            }
+            (Type::F64, ExprKind::Unary(Unary::Neg, inner), _) => {
+                let ExprKind::I64(value) = inner.kind else {
+                    self.require(span, expected, &expr.ty)?;
+                    return Ok(expr);
+                };
+                Ok(Expr {
+                    kind: ExprKind::F64(-(value as f64)),
+                    ty: Type::F64,
+                    span,
+                })
+            }
+            _ => {
+                self.require(span, expected, &expr.ty)?;
+                Ok(expr)
+            }
+        }
+    }
+
     fn expr(
         &mut self,
         source: &syntax::Expr,
@@ -1416,6 +1510,7 @@ impl Checker<'_> {
         let (kind, ty) = match &source.kind {
             E::Bool(value) => (ExprKind::Bool(*value), Type::Bool),
             E::I64(value) => (ExprKind::I64(*value), Type::I64),
+            E::F32(value) => (ExprKind::F32(*value), Type::F32),
             E::F64(value) => (ExprKind::F64(*value), Type::F64),
             E::Duration(value) => (ExprKind::Duration(*value), Type::Duration),
             E::After(_) => {
@@ -1567,6 +1662,7 @@ impl Checker<'_> {
                 let ty = match op {
                     Unary::Not => Type::Bool,
                     Unary::Neg if checked.ty == Type::I64 => Type::I64,
+                    Unary::Neg if checked.ty == Type::F32 => Type::F32,
                     Unary::Neg if checked.ty == Type::Duration => Type::Duration,
                     Unary::Neg => Type::F64,
                 };
@@ -1574,8 +1670,13 @@ impl Checker<'_> {
                 (ExprKind::Unary(*op, Box::new(checked)), ty)
             }
             E::Binary(op, left, right) => {
-                let checked_left = self.expr(left, initialized)?;
-                let checked_right = self.expr(right, initialized)?;
+                let mut checked_left = self.expr(left, initialized)?;
+                let mut checked_right = self.expr(right, initialized)?;
+                if matches!(checked_left.ty, Type::F32 | Type::F64) {
+                    checked_right = self.coerce(checked_right, &checked_left.ty.clone())?;
+                } else if matches!(checked_right.ty, Type::F32 | Type::F64) {
+                    checked_left = self.coerce(checked_left, &checked_right.ty.clone())?;
+                }
                 let (operand, right_ty, result) = time_or_numeric_binary(
                     *op,
                     &checked_left.ty,
@@ -1792,7 +1893,7 @@ impl Checker<'_> {
                 .map(|(_, ty)| ty.clone())
                 .collect();
             (parameters, Type::Record(index), Err(index))
-        } else if math.is_some() || name.text == "F64" {
+        } else if math.is_some() || matches!(name.text.as_str(), "F64" | "F32" | "abs") {
             let [(_, argument)] = arguments else {
                 return Err(Diagnostic::new(
                     "E0206",
@@ -1806,11 +1907,39 @@ impl Checker<'_> {
             };
             let checked = self.expr(argument, initialized)?;
             if let Some(math) = math {
-                self.require(argument.span, &Type::F64, &checked.ty)?;
+                if !matches!(checked.ty, Type::F32 | Type::F64) {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        argument.span,
+                        format!(
+                            "'{}' is not provided by {}",
+                            name.text,
+                            self.program.type_name(&checked.ty)
+                        ),
+                    ));
+                }
                 self.uses_host_math = true;
-                return Ok((ExprKind::Math(math, Box::new(checked)), Type::F64));
+                let ty = checked.ty.clone();
+                return Ok((ExprKind::Math(math, Box::new(checked)), ty));
+            }
+            if name.text == "abs" {
+                if !matches!(checked.ty, Type::I64 | Type::F32 | Type::F64) {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        argument.span,
+                        format!(
+                            "'abs' is not provided by {}",
+                            self.program.type_name(&checked.ty)
+                        ),
+                    ));
+                }
+                let ty = checked.ty.clone();
+                return Ok((ExprKind::Abs(Box::new(checked)), ty));
             }
             self.require(argument.span, &Type::I64, &checked.ty)?;
+            if name.text == "F32" {
+                return Ok((ExprKind::ToF32(Box::new(checked)), Type::F32));
+            }
             return Ok((ExprKind::ToF64(Box::new(checked)), Type::F64));
         } else {
             return Err(Diagnostic::new(
@@ -1851,7 +1980,7 @@ impl Checker<'_> {
             .zip(parameters)
             .map(|((_, argument), expected)| {
                 let checked = self.expr(argument, initialized)?;
-                self.require(argument.span, expected, &checked.ty)?;
+                let checked = self.coerce(checked, expected)?;
                 Ok(checked)
             })
             .collect()
@@ -1890,7 +2019,8 @@ impl Checker<'_> {
                     ));
                 }
                 let value = self.expr(value, initialized)?;
-                self.require(value.span, expected, &value.ty)?;
+                let expected = expected.clone();
+                let value = self.coerce(value, &expected)?;
                 Ok((slot, value))
             })
             .collect()

@@ -13,7 +13,7 @@ pub struct Source {
     pub ast: syntax::File,
     pub imports: Vec<usize>,
     pub is_bundled: bool,
-    label: String,
+    pub label: String,
     text: String,
     offset: usize,
 }
@@ -22,6 +22,7 @@ pub struct Source {
 pub struct Project {
     pub sources: Vec<Source>,
     pub warnings: Vec<Diagnostic>,
+    pub root: PathBuf,
     files: BTreeMap<SourceKey, usize>,
     active: Vec<usize>,
 }
@@ -32,7 +33,10 @@ impl Project {
         let canonical = path
             .canonicalize()
             .map_err(|error| format!("{label}: {error}"))?;
-        let mut project = Self::default();
+        let mut project = Self {
+            root: canonical.clone(),
+            ..Self::default()
+        };
         project.load_source(SourceKey::File(canonical), label)?;
         Ok(project)
     }

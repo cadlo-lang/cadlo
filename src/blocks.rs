@@ -386,7 +386,7 @@ fn resolve_type(project: &Project, def: &Def, ty: &TypeRef) -> Result<(), Diagno
         TypeRef::Named(name)
             if matches!(
                 name.text.as_str(),
-                "Bool" | "I64" | "F64" | "Duration" | "Instant"
+                "Bool" | "I64" | "F32" | "F64" | "Duration" | "Instant"
             ) =>
         {
             Ok(())
@@ -401,6 +401,11 @@ fn resolve_type(project: &Project, def: &Def, ty: &TypeRef) -> Result<(), Diagno
             .iter()
             .try_for_each(|item| resolve_type(project, def, item)),
         TypeRef::Vector(item, _) | TypeRef::List(item) => resolve_type(project, def, item),
+        TypeRef::Apply(name, _) => Err(Diagnostic::new(
+            "E0101",
+            name.span,
+            format!("unknown type '{}'", name.text),
+        )),
     }
 }
 
@@ -786,6 +791,11 @@ fn type_key(ty: &TypeRef) -> String {
         ),
         TypeRef::Vector(item, size) => format!("Vec<{},{size}>", type_key(item)),
         TypeRef::List(item) => format!("List<{}>", type_key(item)),
+        TypeRef::Apply(name, args) => format!(
+            "{}<{}>",
+            name.text,
+            args.iter().map(type_key).collect::<Vec<_>>().join(",")
+        ),
     }
 }
 
@@ -1106,7 +1116,7 @@ fn leaf_step(item: &Checked) -> Function {
     {
         parameters.push((ident(&port.name, span), port.ty.clone()));
     }
-    parameters.push((ident("dt", span), named("F64", span)));
+    parameters.push((ident("dt", span), named(real_type(item), span)));
     parameters.push((ident("clock", span), time_clock(span)));
     let mut body = if item.def.block.states.is_empty() {
         item.def.block.step.clone().unwrap_or_default()
@@ -1118,6 +1128,7 @@ fn leaf_step(item: &Checked) -> Function {
     Function {
         name: ident(&helper_name(&item.def, "step"), span),
         exported: false,
+        type_params: Vec::new(),
         parameters,
         result: packed_type(item),
         body,
@@ -1136,7 +1147,7 @@ fn leaf_init(project: &Project, item: &Checked) -> Result<Function, Diagnostic> 
         body.push(Stmt::Assign(
             vec![ident(&port.name, span)],
             match &port.default {
-                Some(default) => strip_unit(default),
+                Some(default) => convert_default(strip_unit(default), &port.ty),
                 None => zero_value(project, item, &port.ty, span)?,
             },
         ));
@@ -1153,6 +1164,7 @@ fn leaf_init(project: &Project, item: &Checked) -> Result<Function, Diagnostic> 
     Ok(Function {
         name: ident(&helper_name(&item.def, "init"), span),
         exported: false,
+        type_params: Vec::new(),
         parameters,
         result: packed_type(item),
         body,
@@ -1221,6 +1233,7 @@ fn composite_init(
     Ok(Function {
         name: ident("init", span),
         exported: true,
+        type_params: Vec::new(),
         parameters: Vec::new(),
         result: named("State", span),
         body,
@@ -1326,11 +1339,19 @@ fn composite_step(
     body.push(Stmt::Assign(
         vec![ident("dt", span)],
         Expr {
-            kind: ExprKind::F64(if period_ns == 0 {
-                0.0
+            kind: if real_type(item) == "F32" {
+                ExprKind::F32(if period_ns == 0 {
+                    0.0
+                } else {
+                    (period_ns as f64 / 1_000_000_000.0) as f32
+                })
             } else {
-                period_ns as f64 / 1_000_000_000.0
-            }),
+                ExprKind::F64(if period_ns == 0 {
+                    0.0
+                } else {
+                    period_ns as f64 / 1_000_000_000.0
+                })
+            },
             span,
         },
     ));
@@ -1370,6 +1391,7 @@ fn composite_step(
     Ok(Function {
         name: ident("step", span),
         exported: true,
+        type_params: Vec::new(),
         parameters: vec![
             (ident("previous", span), named("State", span)),
             (ident("input", span), named("Input", span)),
@@ -1576,6 +1598,28 @@ fn ident(text: &str, span: Span) -> Name {
     }
 }
 
+fn real_type(item: &Checked) -> &'static str {
+    let mut found = std::collections::BTreeSet::new();
+    for port in item
+        .params
+        .iter()
+        .chain(&item.inputs)
+        .chain(&item.outputs)
+        .chain(&item.vars)
+    {
+        if let TypeRef::Named(name) = &port.ty {
+            if matches!(name.text.as_str(), "F32" | "F64") {
+                found.insert(name.text.as_str());
+            }
+        }
+    }
+    if found.len() == 1 && found.contains("F32") {
+        "F32"
+    } else {
+        "F64"
+    }
+}
+
 fn named(text: &str, span: Span) -> TypeRef {
     TypeRef::Named(ident(text, span))
 }
@@ -1611,7 +1655,7 @@ fn zero_value(
         TypeRef::Named(name)
             if !matches!(
                 name.text.as_str(),
-                "Bool" | "I64" | "F64" | "Duration" | "Instant"
+                "Bool" | "I64" | "F32" | "F64" | "Duration" | "Instant"
             ) =>
         {
             if let Some(record) = find_record(project, item, name) {
@@ -1649,6 +1693,11 @@ fn zero_value(
                 span,
             })
         }
+        TypeRef::Apply(name, _) => Err(Diagnostic::new(
+            "E0101",
+            name.span,
+            format!("unknown type '{}'", name.text),
+        )),
         TypeRef::Tuple(items) => {
             let mut values = Vec::new();
             for inner in items {
@@ -1770,6 +1819,10 @@ fn zero(ty: &TypeRef, span: Span) -> Expr {
             kind: ExprKind::I64(0),
             span,
         },
+        TypeRef::Named(name) if name.text == "F32" => Expr {
+            kind: ExprKind::F32(0.0),
+            span,
+        },
         TypeRef::Named(name) if name.text == "F64" => Expr {
             kind: ExprKind::F64(0.0),
             span,
@@ -1794,6 +1847,10 @@ fn zero(ty: &TypeRef, span: Span) -> Expr {
             kind: ExprKind::I64(0),
             span,
         },
+        TypeRef::Apply(_, _) => Expr {
+            kind: ExprKind::I64(0),
+            span,
+        },
     }
 }
 
@@ -1801,6 +1858,33 @@ fn strip_unit(expr: &Expr) -> Expr {
     match &expr.kind {
         ExprKind::Unit(inner, _) => strip_unit(inner),
         _ => expr.clone(),
+    }
+}
+
+fn convert_default(expr: Expr, ty: &TypeRef) -> Expr {
+    let span = expr.span;
+    let number = match &expr.kind {
+        ExprKind::I64(value) => Some(*value as f64),
+        ExprKind::F32(value) => Some(f64::from(*value)),
+        ExprKind::F64(value) => Some(*value),
+        ExprKind::Unary(Unary::Neg, inner) => match &inner.kind {
+            ExprKind::I64(value) => Some(-(*value as f64)),
+            ExprKind::F32(value) => Some(-f64::from(*value)),
+            ExprKind::F64(value) => Some(-*value),
+            _ => None,
+        },
+        _ => None,
+    };
+    match (ty, number) {
+        (TypeRef::Named(name), Some(value)) if name.text == "F32" => Expr {
+            kind: ExprKind::F32(value as f32),
+            span,
+        },
+        (TypeRef::Named(name), Some(value)) if name.text == "F64" => Expr {
+            kind: ExprKind::F64(value),
+            span,
+        },
+        _ => expr,
     }
 }
 
