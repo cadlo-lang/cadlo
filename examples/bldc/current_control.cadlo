@@ -465,33 +465,227 @@ block Drive {
         speed_updated = stopped.speed_updated
     }
 
-    step {
-        sample = DriveInput(
-            hall_code = hall_code,
-            start = start,
-            reset = reset,
-            currents_valid = currents_valid,
-            i_a = i_a,
-            i_b = i_b,
-            target_rpm = target_rpm
-        )
-        next, status = drive_advance(drive, sample, clock)
-        drive = next
-        mode = status.mode
-        fault = status.fault
-        angle_rad = status.angle_rad
-        measured_rpm = status.measured_rpm
-        ramp_rpm = status.ramp_rpm
-        q_reference = status.q_reference
-        applied_q = status.applied_q
-        speed_integral = status.speed_integral
-        integral_d = status.integral_d
-        integral_q = status.integral_q
-        v_alpha = status.v_alpha
-        v_beta = status.v_beta
-        enabled = status.enabled
-        saturated = status.saturated
-        speed_updated = status.speed_updated
+    initial state Disabled {
+        during {
+            if not start {
+                stopped = stopped_status(drive)
+                mode = stopped.mode
+                fault = stopped.fault
+                angle_rad = stopped.angle_rad
+                measured_rpm = stopped.measured_rpm
+                ramp_rpm = stopped.ramp_rpm
+                q_reference = stopped.q_reference
+                applied_q = stopped.applied_q
+                speed_integral = stopped.speed_integral
+                integral_d = stopped.integral_d
+                integral_q = stopped.integral_q
+                v_alpha = stopped.v_alpha
+                v_beta = stopped.v_beta
+                enabled = stopped.enabled
+                saturated = stopped.saturated
+                speed_updated = stopped.speed_updated
+            }
+        }
+        if reset -> Disabled {
+            drive = initial_drive()
+            stopped = stopped_status(drive)
+            mode = stopped.mode
+            fault = stopped.fault
+            angle_rad = stopped.angle_rad
+            measured_rpm = stopped.measured_rpm
+            ramp_rpm = stopped.ramp_rpm
+            q_reference = stopped.q_reference
+            applied_q = stopped.applied_q
+            speed_integral = stopped.speed_integral
+            integral_d = stopped.integral_d
+            integral_q = stopped.integral_q
+            v_alpha = stopped.v_alpha
+            v_beta = stopped.v_beta
+            enabled = stopped.enabled
+            saturated = stopped.saturated
+            speed_updated = stopped.speed_updated
+        } else if start -> Starting
+    }
+
+    state Starting {
+        entry {
+            sample = DriveInput(
+                hall_code = hall_code,
+                start = start,
+                reset = reset,
+                currents_valid = currents_valid,
+                i_a = i_a,
+                i_b = i_b,
+                target_rpm = target_rpm
+            )
+            next, status = drive_advance(drive, sample, clock)
+            drive = next
+            mode = status.mode
+            fault = status.fault
+            angle_rad = status.angle_rad
+            measured_rpm = status.measured_rpm
+            ramp_rpm = status.ramp_rpm
+            q_reference = status.q_reference
+            applied_q = status.applied_q
+            speed_integral = status.speed_integral
+            integral_d = status.integral_d
+            integral_q = status.integral_q
+            v_alpha = status.v_alpha
+            v_beta = status.v_beta
+            enabled = status.enabled
+            saturated = status.saturated
+            speed_updated = status.speed_updated
+        }
+        during {
+            sample = DriveInput(
+                hall_code = hall_code,
+                start = start,
+                reset = reset,
+                currents_valid = currents_valid,
+                i_a = i_a,
+                i_b = i_b,
+                target_rpm = target_rpm
+            )
+            next, status = drive_advance(drive, sample, clock)
+            drive = next
+            mode = status.mode
+            fault = status.fault
+            angle_rad = status.angle_rad
+            measured_rpm = status.measured_rpm
+            ramp_rpm = status.ramp_rpm
+            q_reference = status.q_reference
+            applied_q = status.applied_q
+            speed_integral = status.speed_integral
+            integral_d = status.integral_d
+            integral_q = status.integral_q
+            v_alpha = status.v_alpha
+            v_beta = status.v_beta
+            enabled = status.enabled
+            saturated = status.saturated
+            speed_updated = status.speed_updated
+        }
+        if drive.mode == DriveMode.Running -> Running
+        else if drive.mode == DriveMode.Fault -> Fault
+    }
+
+    state Running {
+        entry {
+            sample = DriveInput(
+                hall_code = hall_code,
+                start = start,
+                reset = reset,
+                currents_valid = currents_valid,
+                i_a = i_a,
+                i_b = i_b,
+                target_rpm = target_rpm
+            )
+            next, status = drive_advance(drive, sample, clock)
+            drive = next
+            mode = status.mode
+            fault = status.fault
+            angle_rad = status.angle_rad
+            measured_rpm = status.measured_rpm
+            ramp_rpm = status.ramp_rpm
+            q_reference = status.q_reference
+            applied_q = status.applied_q
+            speed_integral = status.speed_integral
+            integral_d = status.integral_d
+            integral_q = status.integral_q
+            v_alpha = status.v_alpha
+            v_beta = status.v_beta
+            enabled = status.enabled
+            saturated = status.saturated
+            speed_updated = status.speed_updated
+        }
+        during {
+            sample = DriveInput(
+                hall_code = hall_code,
+                start = start,
+                reset = reset,
+                currents_valid = currents_valid,
+                i_a = i_a,
+                i_b = i_b,
+                target_rpm = target_rpm
+            )
+            next, status = drive_advance(drive, sample, clock)
+            drive = next
+            mode = status.mode
+            fault = status.fault
+            angle_rad = status.angle_rad
+            measured_rpm = status.measured_rpm
+            ramp_rpm = status.ramp_rpm
+            q_reference = status.q_reference
+            applied_q = status.applied_q
+            speed_integral = status.speed_integral
+            integral_d = status.integral_d
+            integral_q = status.integral_q
+            v_alpha = status.v_alpha
+            v_beta = status.v_beta
+            enabled = status.enabled
+            saturated = status.saturated
+            speed_updated = status.speed_updated
+        }
+        if drive.mode == DriveMode.Fault -> Fault
+    }
+
+    state Fault {
+        during {
+            stopped = stopped_status(drive)
+            mode = stopped.mode
+            fault = stopped.fault
+            angle_rad = stopped.angle_rad
+            measured_rpm = stopped.measured_rpm
+            ramp_rpm = stopped.ramp_rpm
+            q_reference = stopped.q_reference
+            applied_q = stopped.applied_q
+            speed_integral = stopped.speed_integral
+            integral_d = stopped.integral_d
+            integral_q = stopped.integral_q
+            v_alpha = stopped.v_alpha
+            v_beta = stopped.v_beta
+            enabled = stopped.enabled
+            saturated = stopped.saturated
+            speed_updated = stopped.speed_updated
+        }
+        if reset -> Disabled {
+            drive = initial_drive()
+            stopped = stopped_status(drive)
+            mode = stopped.mode
+            fault = stopped.fault
+            angle_rad = stopped.angle_rad
+            measured_rpm = stopped.measured_rpm
+            ramp_rpm = stopped.ramp_rpm
+            q_reference = stopped.q_reference
+            applied_q = stopped.applied_q
+            speed_integral = stopped.speed_integral
+            integral_d = stopped.integral_d
+            integral_q = stopped.integral_q
+            v_alpha = stopped.v_alpha
+            v_beta = stopped.v_beta
+            enabled = stopped.enabled
+            saturated = stopped.saturated
+            speed_updated = stopped.speed_updated
+        }
+    }
+
+    from any if reset -> Disabled {
+        drive = initial_drive()
+        stopped = stopped_status(drive)
+        mode = stopped.mode
+        fault = stopped.fault
+        angle_rad = stopped.angle_rad
+        measured_rpm = stopped.measured_rpm
+        ramp_rpm = stopped.ramp_rpm
+        q_reference = stopped.q_reference
+        applied_q = stopped.applied_q
+        speed_integral = stopped.speed_integral
+        integral_d = stopped.integral_d
+        integral_q = stopped.integral_q
+        v_alpha = stopped.v_alpha
+        v_beta = stopped.v_beta
+        enabled = stopped.enabled
+        saturated = stopped.saturated
+        speed_updated = stopped.speed_updated
     }
 }
 

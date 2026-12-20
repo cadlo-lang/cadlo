@@ -32,7 +32,7 @@ module ThermalController {
 }
 ```
 
-The PI loop runs once a second. Its integral is stored in the generated state, and its heater command is limited to the range 0 to 1.
+The PI loop runs once a second. Its integral is stored in the generated state, and its heater command is limited to the range 0 to 1. A supervisor can use named states instead of a `step`; [the heater supervisor](../examples/thermal/supervisor.cadlo) is a worked example.
 
 ## Test against the thermal plant
 

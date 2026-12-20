@@ -102,6 +102,9 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
                     "{source}: source uses host-only types or operations"
                 ));
             }
+            for warning in program.warnings() {
+                eprint!("{warning}");
+            }
             writeln!(
                 stdout,
                 "Checked {source} ({} records, {} functions)",

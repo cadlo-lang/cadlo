@@ -27,12 +27,17 @@ pub struct Program {
     pub(crate) uses_host_runtime: bool,
     pub(crate) period_ns: Option<i64>,
     pub(crate) trace_names: Vec<String>,
+    pub(crate) warnings: Vec<String>,
 }
 
 impl Program {
     /// Port and variable paths of the lowered top-level block.
     pub fn trace_names(&self) -> &[String] {
         &self.trace_names
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 }
 
@@ -642,6 +647,11 @@ pub fn check(
         uses_host_runtime: false,
         period_ns: None,
         trace_names: lowered.trace_names,
+        warnings: project
+            .warnings
+            .iter()
+            .map(|warning| project.render(warning.clone()))
+            .collect(),
     };
 
     let mut scopes = Scopes::new();
@@ -1408,6 +1418,13 @@ impl Checker<'_> {
             E::I64(value) => (ExprKind::I64(*value), Type::I64),
             E::F64(value) => (ExprKind::F64(*value), Type::F64),
             E::Duration(value) => (ExprKind::Duration(*value), Type::Duration),
+            E::After(_) => {
+                return Err(Diagnostic::new(
+                    "E0221",
+                    source.span,
+                    "`after` is valid in a state transition guard",
+                ))
+            }
             E::Unit(inner, _) => return self.check_expr(inner, initialized),
             E::String(value) => {
                 self.uses_host_runtime = true;
