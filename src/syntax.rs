@@ -138,6 +138,7 @@ pub struct Block {
     pub type_params: Vec<TypeParam>,
     pub types: Vec<(Name, TypeRef)>,
     pub params: Vec<Port>,
+    pub calibrations: Vec<Port>,
     pub inputs: Vec<Port>,
     pub outputs: Vec<Port>,
     pub vars: Vec<Port>,
@@ -934,6 +935,7 @@ impl<'a> Parser<'a> {
             type_params,
             types: Vec::new(),
             params: Vec::new(),
+            calibrations: Vec::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
             vars: Vec::new(),
@@ -949,6 +951,8 @@ impl<'a> Parser<'a> {
         while !self.at(Kind::RightBrace) {
             if self.at_name("param") {
                 block.params.push(self.port(true)?);
+            } else if self.at_name("calibration") {
+                block.calibrations.push(self.calibration()?);
             } else if self.at_name("input") {
                 block.inputs.push(self.port(false)?);
             } else if self.at_name("output") {
@@ -992,7 +996,7 @@ impl<'a> Parser<'a> {
                 block.types = self.type_map()?;
             } else {
                 return Err(self.expected(
-                    "a block member (param, input, output, var, types, block, connect, init, step, state, or from any)",
+                    "a block member (param, calibration, input, output, var, types, block, connect, init, step, state, or from any)",
                 ));
             }
             self.lines();
@@ -1037,6 +1041,18 @@ impl<'a> Parser<'a> {
             unit,
             default,
         })
+    }
+
+    fn calibration(&mut self) -> Parsed<Port> {
+        let port = self.port(true)?;
+        if port.default.is_none() {
+            return Err(Diagnostic::new(
+                "E0002",
+                port.name.span,
+                "a calibration needs a default, such as `calibration kp: F64 = 1.0`",
+            ));
+        }
+        Ok(port)
     }
 
     fn instance(&mut self) -> Parsed<Instance> {

@@ -322,6 +322,7 @@ fn subst_block(block: &mut Block, map: &BTreeMap<String, TypeRef>) {
     for port in block
         .params
         .iter_mut()
+        .chain(&mut block.calibrations)
         .chain(&mut block.inputs)
         .chain(&mut block.outputs)
         .chain(&mut block.vars)
@@ -538,6 +539,7 @@ fn collect_function_instances(
         for port in block
             .params
             .iter()
+            .chain(&block.calibrations)
             .chain(&block.inputs)
             .chain(&block.outputs)
             .chain(&block.vars)
@@ -887,6 +889,7 @@ fn block_real_type(block: &Block) -> TypeRef {
     for port in block
         .params
         .iter()
+        .chain(&block.calibrations)
         .chain(&block.inputs)
         .chain(&block.outputs)
         .chain(&block.vars)

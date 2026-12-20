@@ -29,10 +29,18 @@ struct PortInfo {
 struct Checked {
     def: Def,
     params: Vec<PortInfo>,
+    calibrations: Vec<PortInfo>,
     inputs: Vec<PortInfo>,
     outputs: Vec<PortInfo>,
     vars: Vec<PortInfo>,
     feedthrough: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Clone)]
+struct CalField {
+    name: String,
+    ty: TypeRef,
+    default: Expr,
 }
 
 impl Checked {
@@ -51,6 +59,7 @@ struct Bound {
     name: String,
     key: String,
     params: BTreeMap<String, Expr>,
+    calibrations: BTreeMap<String, Expr>,
     span: Span,
 }
 
@@ -187,9 +196,11 @@ fn check_def(
         ));
     }
     let params = read_ports(project, def, &block.params, true)?;
+    let calibrations = read_calibrations(project, def, &block.calibrations)?;
     let inputs = read_ports(project, def, &block.inputs, false)?;
     let mut outputs = read_ports(project, def, &block.outputs, true)?;
     let mut vars = read_ports(project, def, &block.vars, true)?;
+    unique_ports(&params, &calibrations, &inputs, &outputs, &vars)?;
     for (name, ty) in crate::states::extra_outputs(block, block.name.span) {
         if outputs.iter().chain(&vars).any(|port| port.name == name) {
             return Err(Diagnostic::new(
@@ -212,6 +223,7 @@ fn check_def(
             .chain(&vars)
             .chain(&inputs)
             .chain(&params)
+            .chain(&calibrations)
             .any(|port| port.name == name)
         {
             return Err(Diagnostic::new(
@@ -269,33 +281,55 @@ fn check_def(
                 .flatten()
             {
                 reject_writes(body, &params, "parameter")?;
+                reject_writes(body, &calibrations, "calibration")?;
                 reject_writes(body, &inputs, "input")?;
                 reject_reserved(body)?;
                 reject_state_reserved(body)?;
-                check_units(body, &params, &inputs, &outputs, &vars)?;
+                check_units(body, &params, &calibrations, &inputs, &outputs, &vars)?;
             }
             for chain in &state.transitions {
                 for arm in &chain.arms {
                     reject_writes(&arm.action, &params, "parameter")?;
+                    reject_writes(&arm.action, &calibrations, "calibration")?;
                     reject_writes(&arm.action, &inputs, "input")?;
                     reject_reserved(&arm.action)?;
                     reject_state_reserved(&arm.action)?;
-                    check_units(&arm.action, &params, &inputs, &outputs, &vars)?;
+                    check_units(
+                        &arm.action,
+                        &params,
+                        &calibrations,
+                        &inputs,
+                        &outputs,
+                        &vars,
+                    )?;
                 }
             }
         }
         for chain in &block.any_transitions {
             for arm in &chain.arms {
                 reject_writes(&arm.action, &params, "parameter")?;
+                reject_writes(&arm.action, &calibrations, "calibration")?;
                 reject_writes(&arm.action, &inputs, "input")?;
                 reject_reserved(&arm.action)?;
                 reject_state_reserved(&arm.action)?;
-                check_units(&arm.action, &params, &inputs, &outputs, &vars)?;
+                check_units(
+                    &arm.action,
+                    &params,
+                    &calibrations,
+                    &inputs,
+                    &outputs,
+                    &vars,
+                )?;
             }
         }
     }
+    if let Some(init) = &block.init {
+        reject_writes(init, &calibrations, "calibration")?;
+        check_units(init, &params, &calibrations, &inputs, &outputs, &vars)?;
+    }
     if let Some(step) = &block.step {
         reject_writes(step, &params, "parameter")?;
+        reject_writes(step, &calibrations, "calibration")?;
         reject_writes(step, &inputs, "input")?;
         reject_reserved(step)?;
         for output in &outputs {
@@ -310,7 +344,7 @@ fn check_def(
                 ));
             }
         }
-        check_units(step, &params, &inputs, &outputs, &vars)?;
+        check_units(step, &params, &calibrations, &inputs, &outputs, &vars)?;
     }
     let feedthrough = if let Some(step) = &block.step {
         feedthrough_of(step, &inputs, &outputs)
@@ -338,11 +372,70 @@ fn check_def(
     Ok(Checked {
         def: def.clone(),
         params,
+        calibrations,
         inputs,
         outputs,
         vars,
         feedthrough,
     })
+}
+
+fn read_calibrations(
+    project: &Project,
+    def: &Def,
+    ports: &[Port],
+) -> Result<Vec<PortInfo>, Diagnostic> {
+    let calibrations = read_ports(project, def, ports, true)?;
+    for port in &calibrations {
+        if port.default.is_none() {
+            return Err(Diagnostic::new(
+                "E0221",
+                port.span,
+                format!("calibration '{}' needs a default", port.name),
+            ));
+        }
+        if port.name == "calibration" {
+            return Err(Diagnostic::new(
+                "E0102",
+                port.span,
+                "'calibration' is reserved for the calibration record",
+            ));
+        }
+    }
+    Ok(calibrations)
+}
+
+fn unique_ports(
+    params: &[PortInfo],
+    calibrations: &[PortInfo],
+    inputs: &[PortInfo],
+    outputs: &[PortInfo],
+    vars: &[PortInfo],
+) -> Result<(), Diagnostic> {
+    let mut seen = BTreeSet::new();
+    for port in params
+        .iter()
+        .chain(calibrations)
+        .chain(inputs)
+        .chain(outputs)
+        .chain(vars)
+    {
+        if !seen.insert(port.name.clone()) {
+            return Err(Diagnostic::new(
+                "E0102",
+                port.span,
+                format!("duplicate declaration '{}'", port.name),
+            ));
+        }
+        if port.name == "calibration" {
+            return Err(Diagnostic::new(
+                "E0102",
+                port.span,
+                "'calibration' is reserved for the calibration record",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn read_ports(
@@ -501,10 +594,12 @@ fn bind_instances(
                 format!("unknown block '{}'", instance.ty.text),
             )
         })?;
+        let bound_args = bind_instance(target, instance)?;
         bound.push(Bound {
             name: instance.name.text.clone(),
             key,
-            params: bind_params(target, instance)?,
+            params: bound_args.params,
+            calibrations: bound_args.calibrations,
             span: instance.span,
         });
     }
@@ -552,11 +647,17 @@ fn resolve_block(project: &Project, def: &Def, name: &Name) -> Result<String, Di
     Ok(def_key(def.file, None, &name.text))
 }
 
-fn bind_params(
+struct InstanceArgs {
+    params: BTreeMap<String, Expr>,
+    calibrations: BTreeMap<String, Expr>,
+}
+
+fn bind_instance(
     target: &Checked,
     instance: &syntax::Instance,
-) -> Result<BTreeMap<String, Expr>, Diagnostic> {
-    let mut values = BTreeMap::new();
+) -> Result<InstanceArgs, Diagnostic> {
+    let mut params = BTreeMap::new();
+    let mut calibrations = BTreeMap::new();
     for (label, value) in &instance.arguments {
         let Some(label) = label else {
             return Err(Diagnostic::new(
@@ -565,17 +666,22 @@ fn bind_params(
                 "block parameters use names, such as `PI(kp = 2.0)`",
             ));
         };
-        if values
-            .insert(label.text.clone(), strip_unit(value))
-            .is_some()
-        {
+        if params.contains_key(&label.text) || calibrations.contains_key(&label.text) {
             return Err(Diagnostic::new(
                 "E0102",
                 label.span,
                 format!("duplicate parameter '{}'", label.text),
             ));
         }
-        if !target.params.iter().any(|param| param.name == label.text) {
+        if target.params.iter().any(|param| param.name == label.text) {
+            params.insert(label.text.clone(), strip_unit(value));
+        } else if target
+            .calibrations
+            .iter()
+            .any(|port| port.name == label.text)
+        {
+            calibrations.insert(label.text.clone(), strip_unit(value));
+        } else {
             return Err(Diagnostic::new(
                 "E0101",
                 label.span,
@@ -587,7 +693,7 @@ fn bind_params(
         }
     }
     for param in &target.params {
-        if !values.contains_key(&param.name) {
+        if !params.contains_key(&param.name) {
             let Some(default) = &param.default else {
                 return Err(Diagnostic::new(
                     "E0221",
@@ -598,10 +704,19 @@ fn bind_params(
                     ),
                 ));
             };
-            values.insert(param.name.clone(), strip_unit(default));
+            params.insert(param.name.clone(), strip_unit(default));
         }
     }
-    Ok(values)
+    for port in &target.calibrations {
+        if !calibrations.contains_key(&port.name) {
+            let default = port.default.as_ref().expect("calibration default");
+            calibrations.insert(port.name.clone(), strip_unit(default));
+        }
+    }
+    Ok(InstanceArgs {
+        params,
+        calibrations,
+    })
 }
 
 fn connections(
@@ -986,7 +1101,15 @@ fn emit(
         }
     }
     collect_helpers(project, checked, item, &mut helpers, &mut seen)?;
+    let calibrations = calibration_fields(project, checked, item, "", &BTreeMap::new())?;
     let state_fields = state_fields(project, checked, item, "")?;
+    if state_fields.iter().any(|(name, _)| name == "calibration") {
+        return Err(Diagnostic::new(
+            "E0102",
+            span,
+            "'calibration' is reserved for the calibration record",
+        ));
+    }
     let input_fields = item
         .inputs
         .iter()
@@ -997,7 +1120,7 @@ fn emit(
     } else {
         named("Output", span)
     };
-    let init = composite_init(project, checked, item, &state_fields, span)?;
+    let init = composite_init(project, checked, item, &state_fields, &calibrations, span)?;
     let step = composite_step(
         project,
         checked,
@@ -1008,27 +1131,55 @@ fn emit(
         span,
     )?;
     let scope = scope_mut(project, file, module);
+    let reserved_record =
+        |name: &str| name == "State" || (!calibrations.is_empty() && name == "Calibration");
+    let reserved_function = |name: &str| {
+        matches!(name, "init" | "step")
+            || (!calibrations.is_empty() && name == "default_calibration")
+    };
     if scope
         .records
         .iter()
-        .any(|record| record.name.text == "State")
+        .any(|record| reserved_record(&record.name.text))
         || scope
             .functions
             .iter()
-            .any(|function| function.name.text == "init" || function.name.text == "step")
+            .any(|function| reserved_function(&function.name.text))
     {
         return Err(Diagnostic::new(
             "E0102",
             span,
-            "lowering a block needs free names State, Input, init and step",
+            if calibrations.is_empty() {
+                "lowering a block needs free names State, Input, init and step"
+            } else {
+                "lowering a block needs free names State, Input, Calibration, init, step and default_calibration"
+            },
         ));
     }
+    if !calibrations.is_empty() {
+        scope.records.push(Record {
+            name: ident("Calibration", span),
+            fields: calibrations
+                .iter()
+                .map(|field| (ident(&field.name, span), field.ty.clone()))
+                .collect(),
+        });
+        scope
+            .functions
+            .push(default_calibration(&calibrations, span));
+    }
+    let mut record_fields = Vec::new();
+    if !calibrations.is_empty() {
+        record_fields.push((ident("calibration", span), named("Calibration", span)));
+    }
+    record_fields.extend(
+        state_fields
+            .iter()
+            .map(|(name, ty)| (ident(name, span), ty.clone())),
+    );
     scope.records.push(Record {
         name: ident("State", span),
-        fields: state_fields
-            .iter()
-            .map(|(name, ty)| (ident(name, span), ty.clone()))
-            .collect(),
+        fields: record_fields,
     });
     scope.records.push(Record {
         name: ident("Input", span),
@@ -1052,6 +1203,9 @@ fn emit(
     scope.functions.push(step);
     if module.is_some() {
         let mut names = vec!["State", "Input", "init", "step"];
+        if !calibrations.is_empty() {
+            names.extend(["Calibration", "default_calibration"]);
+        }
         if !item.def.block.states.is_empty() {
             names.extend(["Active", "Fired"]);
         }
@@ -1122,6 +1276,7 @@ fn leaf_step(item: &Checked) -> Function {
     for port in item
         .params
         .iter()
+        .chain(&item.calibrations)
         .chain(&item.inputs)
         .chain(&item.vars)
         .chain(&item.outputs)
@@ -1152,6 +1307,7 @@ fn leaf_init(project: &Project, item: &Checked) -> Result<Function, Diagnostic> 
     let parameters = item
         .params
         .iter()
+        .chain(&item.calibrations)
         .map(|port| (ident(&port.name, span), port.ty.clone()))
         .collect();
     let mut body = Vec::new();
@@ -1221,14 +1377,128 @@ fn helper_name(def: &Def, kind: &str) -> String {
     format!("__b{}_{}_{kind}", def.file, def.block.name.text)
 }
 
+fn default_calibration(fields: &[CalField], span: Span) -> Function {
+    Function {
+        name: ident("default_calibration", span),
+        exported: true,
+        type_params: Vec::new(),
+        parameters: Vec::new(),
+        result: named("Calibration", span),
+        body: vec![Stmt::Return(Expr {
+            kind: ExprKind::Call(
+                ident("Calibration", span),
+                fields
+                    .iter()
+                    .map(|field| {
+                        (
+                            Some(ident(&field.name, span)),
+                            convert_default(field.default.clone(), &field.ty),
+                        )
+                    })
+                    .collect(),
+            ),
+            span,
+        })],
+    }
+}
+
+fn calibration_fields(
+    project: &Project,
+    checked: &BTreeMap<String, Checked>,
+    item: &Checked,
+    prefix: &str,
+    overrides: &BTreeMap<String, Expr>,
+) -> Result<Vec<CalField>, Diagnostic> {
+    let mut fields = Vec::new();
+    for port in &item.calibrations {
+        let default = overrides
+            .get(&port.name)
+            .cloned()
+            .or_else(|| port.default.clone())
+            .expect("calibration default");
+        fields.push(CalField {
+            name: calibration_field(prefix, &port.name),
+            ty: port.ty.clone(),
+            default: strip_unit(&default),
+        });
+    }
+    if item.def.block.instances.is_empty() {
+        return Ok(fields);
+    }
+    let bound = bind_instances(project, checked, item)?;
+    for instance in bound {
+        let target = &checked[&instance.key];
+        fields.extend(calibration_fields(
+            project,
+            checked,
+            target,
+            &join(prefix, &instance.name),
+            &instance.calibrations,
+        )?);
+    }
+    Ok(fields)
+}
+
+fn calibration_field(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        field_name(&join(prefix, name))
+    }
+}
+
+fn load_calibration(body: &mut Vec<Stmt>, fields: &[CalField], source: &str, span: Span) {
+    if fields.is_empty() {
+        return;
+    }
+    body.push(Stmt::Assign(
+        vec![ident("calibration", span)],
+        if source == "default_calibration" {
+            Expr {
+                kind: ExprKind::Call(ident("default_calibration", span), Vec::new()),
+                span,
+            }
+        } else {
+            field_expr(source, "calibration", span)
+        },
+    ));
+    for field in fields {
+        body.push(Stmt::Assign(
+            vec![ident(&field.name, span)],
+            field_expr("calibration", &field.name, span),
+        ));
+    }
+}
+
+fn state_record(fields: &[(String, TypeRef)], calibrations: &[CalField], span: Span) -> Expr {
+    let mut arguments = Vec::new();
+    if !calibrations.is_empty() {
+        arguments.push((
+            Some(ident("calibration", span)),
+            expr_name("calibration", span),
+        ));
+    }
+    arguments.extend(
+        fields
+            .iter()
+            .map(|(field, _)| (Some(ident(field, span)), expr_name(field, span))),
+    );
+    Expr {
+        kind: ExprKind::Call(ident("State", span), arguments),
+        span,
+    }
+}
+
 fn composite_init(
     project: &Project,
     checked: &BTreeMap<String, Checked>,
     item: &Checked,
     state_fields: &[(String, TypeRef)],
+    calibrations: &[CalField],
     span: Span,
 ) -> Result<Function, Diagnostic> {
     let mut body = Vec::new();
+    load_calibration(&mut body, calibrations, "default_calibration", span);
     for (name, ty) in state_fields {
         body.push(Stmt::Assign(
             vec![ident(name, span)],
@@ -1241,7 +1511,7 @@ fn composite_init(
     } else {
         init_instances(project, checked, item, "", &mut body, span)?;
     }
-    body.push(Stmt::Return(record_value("State", state_fields, span)));
+    body.push(Stmt::Return(state_record(state_fields, calibrations, span)));
     Ok(Function {
         name: ident("init", span),
         exported: true,
@@ -1311,16 +1581,18 @@ fn call_leaf_init_with(
     } else {
         format!("{}_started", field_name(path))
     };
+    let mut arguments = item
+        .params
+        .iter()
+        .map(|param| (None, params[&param.name].clone()))
+        .collect::<Vec<_>>();
+    for port in &item.calibrations {
+        arguments.push((None, expr_name(&calibration_field(path, &port.name), span)));
+    }
     body.push(Stmt::Assign(
         vec![ident(&started, span)],
         Expr {
-            kind: ExprKind::Call(
-                ident(&helper_name(&item.def, "init"), span),
-                item.params
-                    .iter()
-                    .map(|param| (None, params[&param.name].clone()))
-                    .collect(),
-            ),
+            kind: ExprKind::Call(ident(&helper_name(&item.def, "init"), span), arguments),
             span,
         },
     ));
@@ -1335,7 +1607,9 @@ fn composite_step(
     period_ns: i64,
     span: Span,
 ) -> Result<Function, Diagnostic> {
+    let calibrations = calibration_fields(project, checked, item, "", &BTreeMap::new())?;
     let mut body = Vec::new();
+    load_calibration(&mut body, &calibrations, "previous", span);
     for (name, _) in state_fields {
         body.push(Stmt::Assign(
             vec![ident(name, span)],
@@ -1382,7 +1656,10 @@ fn composite_step(
         }
     };
     body.push(Stmt::Return(Expr {
-        kind: ExprKind::Tuple(vec![record_value("State", state_fields, span), output]),
+        kind: ExprKind::Tuple(vec![
+            state_record(state_fields, &calibrations, span),
+            output,
+        ]),
         span,
     }));
     Ok(Function {
@@ -1504,6 +1781,9 @@ fn run_leaf(
         };
         args.push((None, value));
     }
+    for port in &item.calibrations {
+        args.push((None, expr_name(&calibration_field(path, &port.name), span)));
+    }
     for port in &item.inputs {
         let local = if path.is_empty() {
             port.name.clone()
@@ -1551,19 +1831,6 @@ fn unpack_names(body: &mut Vec<Stmt>, names: &[String], source: &str, span: Span
             names.iter().map(|name| ident(name, span)).collect(),
             expr_name(source, span),
         )),
-    }
-}
-
-fn record_value(name: &str, fields: &[(String, TypeRef)], span: Span) -> Expr {
-    Expr {
-        kind: ExprKind::Call(
-            ident(name, span),
-            fields
-                .iter()
-                .map(|(field, _)| (Some(ident(field, span)), expr_name(field, span)))
-                .collect(),
-        ),
-        span,
     }
 }
 
@@ -1629,6 +1896,7 @@ fn real_type(item: &Checked, span: Span) -> TypeRef {
     for port in item
         .params
         .iter()
+        .chain(&item.calibrations)
         .chain(&item.inputs)
         .chain(&item.outputs)
         .chain(&item.vars)
@@ -2180,12 +2448,19 @@ fn expr_deps(expr: &Expr, deps: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet
 fn check_units(
     statements: &[Stmt],
     params: &[PortInfo],
+    calibrations: &[PortInfo],
     inputs: &[PortInfo],
     outputs: &[PortInfo],
     vars: &[PortInfo],
 ) -> Result<(), Diagnostic> {
     let mut units = BTreeMap::new();
-    for port in params.iter().chain(inputs).chain(outputs).chain(vars) {
+    for port in params
+        .iter()
+        .chain(calibrations)
+        .chain(inputs)
+        .chain(outputs)
+        .chain(vars)
+    {
         if let Some(unit) = &port.unit {
             units.insert(port.name.clone(), unit.clone());
         }
