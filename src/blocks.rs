@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Lowered {
     pub trace_names: Vec<String>,
+    pub ranges: Option<crate::ranges::Block>,
 }
 
 #[derive(Clone)]
@@ -22,6 +23,7 @@ struct PortInfo {
     name: String,
     ty: TypeRef,
     unit: Option<Unit>,
+    range: Option<(f64, f64)>,
     default: Option<Expr>,
     span: Span,
 }
@@ -73,6 +75,7 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
     if !has_blocks(project) {
         return Ok(Lowered {
             trace_names: Vec::new(),
+            ranges: None,
         });
     }
     project
@@ -93,6 +96,7 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
     let root = root_exports(project);
     let chosen = choose_export(&root, selected)?;
     let mut trace_names = Vec::new();
+    let mut ranges = None;
     for (file, module, export) in all_exports(project) {
         if file == 0 && chosen.as_deref() != Some(export.name.text.as_str()) {
             continue;
@@ -109,10 +113,22 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
         check_nested_after(project, &checked, item, period)?;
         if file == 0 {
             trace_names = paths(project, &checked, item, "")?;
+            ranges = Some(range_block(
+                project,
+                &checked,
+                item,
+                "",
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                period,
+            )?);
         }
         emit(project, &checked, item, period, file, module.as_deref())?;
     }
-    Ok(Lowered { trace_names })
+    Ok(Lowered {
+        trace_names,
+        ranges,
+    })
 }
 
 fn has_blocks(project: &Project) -> bool {
@@ -213,6 +229,7 @@ fn check_def(
             name,
             ty,
             unit: None,
+            range: None,
             default: None,
             span: block.name.span,
         });
@@ -236,6 +253,7 @@ fn check_def(
             name,
             ty,
             unit: None,
+            range: None,
             default: None,
             span: block.name.span,
         });
@@ -467,6 +485,11 @@ fn read_ports(
                 name: port.name.text.clone(),
                 ty: port.ty.clone(),
                 unit: port.unit.as_ref().map(Unit::parse).transpose()?,
+                range: port
+                    .range
+                    .as_ref()
+                    .map(|(low, high)| read_range(low, high, port.name.span))
+                    .transpose()?,
                 default: port.default.clone(),
                 span: port.name.span,
             })
@@ -1047,6 +1070,112 @@ fn paths(
         )?);
     }
     Ok(names)
+}
+
+fn range_block(
+    project: &Project,
+    checked: &BTreeMap<String, Checked>,
+    item: &Checked,
+    prefix: &str,
+    params: &BTreeMap<String, Expr>,
+    calibrations: &BTreeMap<String, Expr>,
+    period_ns: i64,
+) -> Result<crate::ranges::Block, Diagnostic> {
+    let mut instances = Vec::new();
+    let mut links = Vec::new();
+    if !item.def.block.instances.is_empty() {
+        let bound = bind_instances(project, checked, item)?;
+        for instance in &bound {
+            instances.push(crate::ranges::Instance {
+                name: instance.name.clone(),
+                block: range_block(
+                    project,
+                    checked,
+                    &checked[&instance.key],
+                    &join(prefix, &instance.name),
+                    &instance.params,
+                    &instance.calibrations,
+                    period_ns,
+                )?,
+            });
+        }
+        for (source, destination, _) in connections(item, checked, &bound)? {
+            links.push(crate::ranges::Link {
+                source_instance: source.instance,
+                source_port: source.port,
+                dest_instance: destination.instance,
+                dest_port: destination.port,
+            });
+        }
+    }
+    let mut body = item.def.block.step.clone().unwrap_or_default();
+    if let Some(init) = &item.def.block.init {
+        body.extend(init.clone());
+    }
+    for state in &item.def.block.states {
+        for action in [&state.entry, &state.during, &state.exit]
+            .into_iter()
+            .flatten()
+        {
+            body.extend(action.clone());
+        }
+        for chain in &state.transitions {
+            for arm in &chain.arms {
+                body.extend(arm.action.clone());
+            }
+        }
+    }
+    for chain in &item.def.block.any_transitions {
+        for arm in &chain.arms {
+            body.extend(arm.action.clone());
+        }
+    }
+    strip_units_in_stmts(&mut body);
+    let dt = if period_ns == 0 {
+        0.0
+    } else {
+        period_ns as f64 / 1_000_000_000.0
+    };
+    Ok(crate::ranges::Block {
+        name: item.def.block.name.text.clone(),
+        path: prefix.to_owned(),
+        params: range_ports(&item.params, params),
+        calibrations: range_ports(&item.calibrations, calibrations),
+        inputs: range_ports(&item.inputs, &BTreeMap::new()),
+        outputs: range_ports(&item.outputs, &BTreeMap::new()),
+        vars: range_ports(&item.vars, &BTreeMap::new()),
+        body: {
+            let mut body = body;
+            body.insert(
+                0,
+                Stmt::Assign(
+                    vec![ident("dt", item.def.block.name.span)],
+                    Expr {
+                        kind: ExprKind::F64(dt),
+                        span: item.def.block.name.span,
+                    },
+                ),
+            );
+            body
+        },
+        instances,
+        links,
+    })
+}
+
+fn range_ports(ports: &[PortInfo], values: &BTreeMap<String, Expr>) -> Vec<crate::ranges::Port> {
+    ports
+        .iter()
+        .map(|port| crate::ranges::Port {
+            name: port.name.clone(),
+            ty: port.ty.clone(),
+            range: port.range,
+            default: values
+                .get(&port.name)
+                .and_then(crate::ranges::const_number)
+                .or_else(|| port.default.as_ref().and_then(crate::ranges::const_number)),
+        })
+        .collect()
 }
 
 fn join(prefix: &str, name: &str) -> String {
@@ -2172,6 +2301,31 @@ fn strip_unit(expr: &Expr) -> Expr {
         ExprKind::Unit(inner, _) => strip_unit(inner),
         _ => expr.clone(),
     }
+}
+
+fn read_range(low: &Expr, high: &Expr, span: Span) -> Result<(f64, f64), Diagnostic> {
+    let Some(low) = crate::ranges::const_number(low) else {
+        return Err(Diagnostic::new(
+            "E0221",
+            span,
+            "a port range needs constant bounds, such as `in 0.0..1.0`",
+        ));
+    };
+    let Some(high) = crate::ranges::const_number(high) else {
+        return Err(Diagnostic::new(
+            "E0221",
+            span,
+            "a port range needs constant bounds, such as `in 0.0..1.0`",
+        ));
+    };
+    if low > high {
+        return Err(Diagnostic::new(
+            "E0221",
+            span,
+            format!("port range {low}..{high} is empty"),
+        ));
+    }
+    Ok((low, high))
 }
 
 fn convert_default(expr: Expr, ty: &TypeRef) -> Expr {
