@@ -4,12 +4,15 @@ module ThermalController {
     public State, Input, init, step
 
     block Controller {
-        input temperature_c: F64
-        input setpoint_c: F64
-        output heater: F64
+        types {
+            Signal = F64
+        }
+        input temperature_c: Signal
+        input setpoint_c: Signal
+        output heater: Signal
 
-        block error = Blocks.Difference()
-        block pi = Blocks.PI(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
+        block error = Blocks.Difference<Signal>()
+        block pi = Blocks.PI<Signal>(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
 
         connect setpoint_c -> error.a
         connect temperature_c -> error.b

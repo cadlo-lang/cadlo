@@ -36,7 +36,7 @@ Ship the standard library source with the toolchain and record its version as pa
 
 ## Standard blocks
 
-[`std.Blocks`](../stdlib/Blocks.cadlo) ships the first composite-block library. Import it with `import std.Blocks`. The blocks are `Constant`, `Gain`, `Sum`, `Difference`, `Product`, `Saturate`, `UnitDelay`, `DiscreteIntegrator`, `RateLimit`, `Switch`, and `PI`. A single input is `u`, two inputs are `a` and `b`, and the output is `y`, except `PI`, which takes `error` and produces `command`. Instantiation uses named parameters, such as `Blocks.Gain(k = 2.0)`. Ports take their unit from the connection.
+[`std.Blocks`](../stdlib/Blocks.cadlo) ships the first composite-block library. Import it with `import std.Blocks`. The blocks are `Constant`, `Gain`, `Sum`, `Difference`, `Product`, `Saturate`, `UnitDelay`, `DiscreteIntegrator`, `RateLimit`, `Switch`, and `PI`. Each numeric block takes a `T: Real` parameter and defaults to `F64` when the type argument is omitted. A single input is `u`, two inputs are `a` and `b`, and the output is `y`, except `PI`, which takes `error` and produces `command`. Instantiation uses named parameters, such as `Blocks.Gain(k = 2.0)` or `Blocks.PI<Fixed<I32, 16>>(kp = 0.12, ki = 0.02)`. Ports take their unit from the connection.
 
 ## Control functions
 

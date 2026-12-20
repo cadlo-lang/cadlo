@@ -60,8 +60,8 @@ fn a_broken_thermal_controller_reports_the_first_failing_sample() {
         include_str!("../examples/closed-loop/Trace.cadlo"),
     );
     let controller = include_str!("../examples/closed-loop/ThermalController.cadlo").replace(
-        "Blocks.PI(kp = 0.12, ki = 0.02",
-        "Blocks.PI(kp = 0.0, ki = 0.0",
+        "Blocks.PI<Signal>(kp = 0.12, ki = 0.02",
+        "Blocks.PI<Signal>(kp = 0.0, ki = 0.0",
     );
     scratch.write("ThermalController.cadlo", &controller);
     let interpreted = cadlo().arg("test").arg(&path).output().unwrap();

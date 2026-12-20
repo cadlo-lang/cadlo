@@ -8,6 +8,7 @@ pub enum Type {
     I64,
     F32,
     F64,
+    Fixed(crate::fixed::Format),
     Duration,
     Instant,
     String,
@@ -103,6 +104,10 @@ pub enum ExprKind {
     I64(i64),
     F32(f32),
     F64(f64),
+    Fixed(i64),
+    Rescale(Box<Expr>),
+    ToFixed(Box<Expr>),
+    FixedToF64(Box<Expr>),
     Duration(i64),
     Nanoseconds(Box<Expr>),
     Instant(Box<Expr>),
@@ -271,7 +276,13 @@ impl Program {
             Type::Enum(index) => self.enums[*index].payloads.iter().all(Vec::is_empty),
             Type::Tuple(items) => items.iter().all(|ty| self.is_copy(ty)),
             Type::Vector(item, _) => self.is_copy(item),
-            Type::Bool | Type::I64 | Type::F32 | Type::F64 | Type::Duration | Type::Instant => true,
+            Type::Bool
+            | Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Fixed(_)
+            | Type::Duration
+            | Type::Instant => true,
         }
     }
 
@@ -379,7 +390,13 @@ impl Program {
                 .find_map(|ty| self.controller_host_type(ty)),
             Type::Tuple(items) => items.iter().find_map(|ty| self.controller_host_type(ty)),
             Type::Vector(item, _) => self.controller_host_type(item),
-            Type::Bool | Type::I64 | Type::F32 | Type::F64 | Type::Duration | Type::Instant => None,
+            Type::Bool
+            | Type::I64
+            | Type::F32
+            | Type::F64
+            | Type::Fixed(_)
+            | Type::Duration
+            | Type::Instant => None,
         }
     }
 
@@ -421,6 +438,7 @@ impl Program {
             Type::I64 => "I64".into(),
             Type::F32 => "F32".into(),
             Type::F64 => "F64".into(),
+            Type::Fixed(format) => format.name(),
             Type::Duration => "Duration".into(),
             Type::Instant => "Instant".into(),
             Type::String => "String".into(),
@@ -931,6 +949,7 @@ pub fn check(
             uses_host_math: false,
             uses_host_runtime: false,
             bundled_source: project.sources[namespace.file].is_bundled,
+            warnings: Vec::new(),
         };
         let mut flow = Some((0..signature.parameters.len()).collect());
         let body = checker.block(&function.body, &mut flow)?;
@@ -948,6 +967,7 @@ pub fn check(
             controller_type,
             uses_host_math,
             uses_host_runtime,
+            warnings,
             ..
         } = checker;
         program.functions[index].locals = locals;
@@ -957,6 +977,7 @@ pub fn check(
         program.functions[index].controller_type = controller_type;
         program.uses_host_math |= uses_host_math;
         program.uses_host_runtime |= uses_host_runtime;
+        program.warnings.extend(warnings);
     }
     check_cycles(
         functions
@@ -1053,6 +1074,15 @@ fn resolve_type(
             name.span,
             format!("unknown type '{}'", name.text),
         )),
+        syntax::TypeRef::Fixed { word, frac, span } => crate::fixed::Format::new(&word.text, *frac)
+            .map(Type::Fixed)
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    "E0101",
+                    *span,
+                    format!("invalid fixed-point type Fixed<{}, {frac}>", word.text),
+                )
+            }),
     }
 }
 
@@ -1074,6 +1104,7 @@ fn type_dependencies(ty: &Type, record_count: usize, edges: &mut BTreeSet<usize>
         | Type::I64
         | Type::F32
         | Type::F64
+        | Type::Fixed(_)
         | Type::Duration
         | Type::Instant
         | Type::String
@@ -1166,6 +1197,7 @@ struct Checker<'a> {
     uses_host_math: bool,
     uses_host_runtime: bool,
     bundled_source: bool,
+    warnings: Vec<String>,
 }
 
 impl Checker<'_> {
@@ -1427,12 +1459,28 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn coerce(&self, expr: Expr, expected: &Type) -> Result<Expr, Diagnostic> {
+    fn coerce(&mut self, expr: Expr, expected: &Type) -> Result<Expr, Diagnostic> {
         if &expr.ty == expected {
             return Ok(expr);
         }
         let span = expr.span;
         match (expected, &expr.kind, &expr.ty) {
+            (Type::Fixed(format), ExprKind::I64(value), _) => {
+                self.fixed_literal(*value as f64, *format, span)
+            }
+            (Type::Fixed(format), ExprKind::F32(value), _) => {
+                self.fixed_literal(f64::from(*value), *format, span)
+            }
+            (Type::Fixed(format), ExprKind::F64(value), _) => {
+                self.fixed_literal(*value, *format, span)
+            }
+            (Type::Fixed(format), ExprKind::Unary(Unary::Neg, inner), _) => match inner.kind {
+                ExprKind::I64(value) => self.fixed_literal(-(value as f64), *format, span),
+                ExprKind::F32(value) => self.fixed_literal(-f64::from(value), *format, span),
+                ExprKind::F64(value) => self.fixed_literal(-value, *format, span),
+                _ => rescale_fixed(expr, *format),
+            },
+            (Type::Fixed(format), _, Type::Fixed(_)) => rescale_fixed(expr, *format),
             (Type::F32, ExprKind::I64(value), _) => Ok(Expr {
                 kind: ExprKind::F32(*value as f32),
                 ty: Type::F32,
@@ -1657,12 +1705,18 @@ impl Checker<'_> {
                 (ExprKind::Field(Box::new(base), index), ty.clone())
             }
             E::Call(name, arguments) => self.call(name, arguments, initialized)?,
+            E::Convert(ty, value) => {
+                let expected = resolve_type(ty, self.scopes, self.namespace)?;
+                let checked = self.expr(value, initialized)?;
+                return convert_explicit(checked, &expected);
+            }
             E::Unary(op, value) => {
                 let checked = self.expr(value, initialized)?;
                 let ty = match op {
                     Unary::Not => Type::Bool,
                     Unary::Neg if checked.ty == Type::I64 => Type::I64,
                     Unary::Neg if checked.ty == Type::F32 => Type::F32,
+                    Unary::Neg if matches!(checked.ty, Type::Fixed(_)) => checked.ty.clone(),
                     Unary::Neg if checked.ty == Type::Duration => Type::Duration,
                     Unary::Neg => Type::F64,
                 };
@@ -1672,6 +1726,11 @@ impl Checker<'_> {
             E::Binary(op, left, right) => {
                 let mut checked_left = self.expr(left, initialized)?;
                 let mut checked_right = self.expr(right, initialized)?;
+                if matches!(checked_left.ty, Type::Fixed(_))
+                    || matches!(checked_right.ty, Type::Fixed(_))
+                {
+                    return fixed_binary(*op, checked_left, checked_right, source.span);
+                }
                 if matches!(checked_left.ty, Type::F32 | Type::F64) {
                     checked_right = self.coerce(checked_right, &checked_left.ty.clone())?;
                 } else if matches!(checked_right.ty, Type::F32 | Type::F64) {
@@ -1923,7 +1982,10 @@ impl Checker<'_> {
                 return Ok((ExprKind::Math(math, Box::new(checked)), ty));
             }
             if name.text == "abs" {
-                if !matches!(checked.ty, Type::I64 | Type::F32 | Type::F64) {
+                if !matches!(
+                    checked.ty,
+                    Type::I64 | Type::F32 | Type::F64 | Type::Fixed(_)
+                ) {
                     return Err(Diagnostic::new(
                         "E0222",
                         argument.span,
@@ -1935,6 +1997,17 @@ impl Checker<'_> {
                 }
                 let ty = checked.ty.clone();
                 return Ok((ExprKind::Abs(Box::new(checked)), ty));
+            }
+            if matches!(checked.ty, Type::Fixed(_)) {
+                if name.text == "F32" {
+                    let as_f64 = Expr {
+                        kind: ExprKind::FixedToF64(Box::new(checked)),
+                        ty: Type::F64,
+                        span: argument.span,
+                    };
+                    return Ok((ExprKind::ToF32(Box::new(as_f64)), Type::F32));
+                }
+                return Ok((ExprKind::FixedToF64(Box::new(checked)), Type::F64));
             }
             self.require(argument.span, &Type::I64, &checked.ty)?;
             if name.text == "F32" {
@@ -2058,4 +2131,248 @@ fn join_flows(exits: Vec<BTreeSet<usize>>) -> Flow {
         common.retain(|slot| next.contains(slot));
         common
     })
+}
+
+impl Checker<'_> {
+    fn fixed_literal(
+        &mut self,
+        value: f64,
+        format: crate::fixed::Format,
+        span: Span,
+    ) -> Result<Expr, Diagnostic> {
+        let (raw, error) = crate::fixed::from_f64(value, format)
+            .map_err(|message| Diagnostic::new("E0222", span, message))?;
+        if error != 0.0 {
+            self.warnings.push(format!(
+                "constant {value} converts to {} with quantization error {error}\n",
+                format.name()
+            ));
+        }
+        Ok(Expr {
+            kind: ExprKind::Fixed(raw),
+            ty: Type::Fixed(format),
+            span,
+        })
+    }
+}
+
+fn fixed_literal(value: f64, format: crate::fixed::Format, span: Span) -> Result<Expr, Diagnostic> {
+    let (raw, _) = crate::fixed::from_f64(value, format)
+        .map_err(|message| Diagnostic::new("E0222", span, message))?;
+    Ok(Expr {
+        kind: ExprKind::Fixed(raw),
+        ty: Type::Fixed(format),
+        span,
+    })
+}
+
+fn rescale_fixed(expr: Expr, format: crate::fixed::Format) -> Result<Expr, Diagnostic> {
+    let Type::Fixed(_) = expr.ty else {
+        return Err(Diagnostic::new(
+            "E0201",
+            expr.span,
+            format!("expected {}, found a non-fixed value", format.name()),
+        ));
+    };
+    if expr.ty == Type::Fixed(format) {
+        return Ok(expr);
+    }
+    let span = expr.span;
+    Ok(Expr {
+        kind: ExprKind::Rescale(Box::new(expr)),
+        ty: Type::Fixed(format),
+        span,
+    })
+}
+
+fn convert_explicit(expr: Expr, expected: &Type) -> Result<Expr, Diagnostic> {
+    if &expr.ty == expected {
+        return Ok(expr);
+    }
+    let span = expr.span;
+    match (expected, &expr.ty) {
+        (Type::Fixed(format), Type::F64 | Type::F32 | Type::I64) => {
+            let value = match &expr.kind {
+                ExprKind::I64(value) => *value as f64,
+                ExprKind::F32(value) => f64::from(*value),
+                ExprKind::F64(value) => *value,
+                _ => {
+                    return Ok(Expr {
+                        kind: ExprKind::ToFixed(Box::new(expr)),
+                        ty: Type::Fixed(*format),
+                        span,
+                    })
+                }
+            };
+            fixed_literal(value, *format, span)
+        }
+        (Type::Fixed(format), Type::Fixed(_)) => rescale_fixed(expr, *format),
+        (Type::F64, Type::Fixed(_)) => Ok(Expr {
+            kind: ExprKind::FixedToF64(Box::new(expr)),
+            ty: Type::F64,
+            span,
+        }),
+        (Type::F32, Type::Fixed(_)) => {
+            let as_f64 = Expr {
+                kind: ExprKind::FixedToF64(Box::new(expr)),
+                ty: Type::F64,
+                span,
+            };
+            Ok(Expr {
+                kind: ExprKind::ToF32(Box::new(as_f64)),
+                ty: Type::F32,
+                span,
+            })
+        }
+        _ => Err(Diagnostic::new(
+            "E0201",
+            span,
+            "explicit conversion is not supported for these types",
+        )),
+    }
+}
+
+fn fixed_binary(
+    op: Binary,
+    mut left: Expr,
+    mut right: Expr,
+    span: Span,
+) -> Result<Expr, Diagnostic> {
+    if !matches!(left.ty, Type::Fixed(_)) {
+        let Type::Fixed(format) = right.ty else {
+            unreachable!("fixed binary")
+        };
+        left = coerce_fixed_operand(left, format)?;
+    }
+    if !matches!(right.ty, Type::Fixed(_)) {
+        let Type::Fixed(format) = left.ty else {
+            unreachable!("fixed binary")
+        };
+        right = coerce_fixed_operand(right, format)?;
+    }
+    let (Type::Fixed(left_fmt), Type::Fixed(right_fmt)) = (left.ty.clone(), right.ty.clone())
+    else {
+        return Err(Diagnostic::new(
+            "E0201",
+            span,
+            "fixed-point operators need fixed-point operands",
+        ));
+    };
+    match op {
+        Binary::Mul => {
+            let (left, right, left_fmt, right_fmt) = align_mul(left, right, left_fmt, right_fmt)?;
+            let bits = left_fmt.bits.saturating_add(right_fmt.bits);
+            if bits > 64 {
+                return Err(Diagnostic::new(
+                    "E0222",
+                    span,
+                    format!(
+                        "fixed-point product of {} and {} is wider than 64 bits",
+                        left_fmt.name(),
+                        right_fmt.name()
+                    ),
+                ));
+            }
+            let format = crate::fixed::Format {
+                bits,
+                frac: left_fmt.frac.saturating_add(right_fmt.frac),
+            };
+            Ok(Expr {
+                kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                ty: Type::Fixed(format),
+                span,
+            })
+        }
+        Binary::Add
+        | Binary::Sub
+        | Binary::Div
+        | Binary::Eq
+        | Binary::Ne
+        | Binary::Lt
+        | Binary::Le
+        | Binary::Gt
+        | Binary::Ge => {
+            let format = common_fixed(left_fmt, right_fmt);
+            left = rescale_fixed(left, format)?;
+            right = rescale_fixed(right, format)?;
+            let ty = if matches!(
+                op,
+                Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge
+            ) {
+                Type::Bool
+            } else {
+                Type::Fixed(format)
+            };
+            Ok(Expr {
+                kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                ty,
+                span,
+            })
+        }
+        _ => Err(Diagnostic::new(
+            "E0201",
+            span,
+            "this operator is not defined for fixed-point values",
+        )),
+    }
+}
+
+fn coerce_fixed_operand(expr: Expr, format: crate::fixed::Format) -> Result<Expr, Diagnostic> {
+    match (&expr.kind, &expr.ty) {
+        (ExprKind::I64(value), _) => fixed_literal(*value as f64, format, expr.span),
+        (ExprKind::F32(value), _) => fixed_literal(f64::from(*value), format, expr.span),
+        (ExprKind::F64(value), _) => fixed_literal(*value, format, expr.span),
+        (ExprKind::Unary(Unary::Neg, inner), _) => match inner.kind {
+            ExprKind::I64(value) => fixed_literal(-(value as f64), format, expr.span),
+            ExprKind::F32(value) => fixed_literal(-f64::from(value), format, expr.span),
+            ExprKind::F64(value) => fixed_literal(-value, format, expr.span),
+            _ => Err(Diagnostic::new(
+                "E0201",
+                expr.span,
+                "fixed-point operators need fixed-point operands",
+            )),
+        },
+        (_, Type::Fixed(_)) => rescale_fixed(expr, format),
+        _ => Err(Diagnostic::new(
+            "E0201",
+            expr.span,
+            "fixed-point operators need fixed-point operands",
+        )),
+    }
+}
+
+fn align_mul(
+    left: Expr,
+    right: Expr,
+    left_fmt: crate::fixed::Format,
+    right_fmt: crate::fixed::Format,
+) -> Result<(Expr, Expr, crate::fixed::Format, crate::fixed::Format), Diagnostic> {
+    if left_fmt.bits.saturating_add(right_fmt.bits) <= 64 {
+        return Ok((left, right, left_fmt, right_fmt));
+    }
+    if left_fmt.bits > right_fmt.bits {
+        let left = rescale_fixed(left, right_fmt)?;
+        Ok((left, right, right_fmt, right_fmt))
+    } else if right_fmt.bits > left_fmt.bits {
+        let right = rescale_fixed(right, left_fmt)?;
+        Ok((left, right, left_fmt, left_fmt))
+    } else {
+        Err(Diagnostic::new(
+            "E0222",
+            left.span,
+            format!(
+                "fixed-point product of {} and {} is wider than 64 bits",
+                left_fmt.name(),
+                right_fmt.name()
+            ),
+        ))
+    }
+}
+
+fn common_fixed(left: crate::fixed::Format, right: crate::fixed::Format) -> crate::fixed::Format {
+    if left.bits >= right.bits {
+        left
+    } else {
+        right
+    }
 }

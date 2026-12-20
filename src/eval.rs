@@ -8,6 +8,7 @@ pub enum Value {
     I64(i64),
     F32(f32),
     F64(f64),
+    Fixed { raw: i64, bits: u8, frac: u8 },
     Duration(i64),
     Instant(i64),
     String(String),
@@ -116,6 +117,9 @@ impl Program {
             | (Value::Instant(_), Type::Instant)
             | (Value::String(_), Type::String)
             | (Value::Csv(_), Type::CsvTable) => true,
+            (Value::Fixed { bits, frac, .. }, Type::Fixed(format)) => {
+                *bits == format.bits && *frac == format.frac
+            }
             (Value::List(items), Type::List(item)) => {
                 items.iter().all(|value| self.value_matches(value, item))
             }
@@ -233,6 +237,65 @@ impl Program {
             ExprKind::I64(value) => Value::I64(*value),
             ExprKind::F32(value) => Value::F32(*value),
             ExprKind::F64(value) => Value::F64(*value),
+            ExprKind::Fixed(raw) => {
+                let Type::Fixed(format) = expr.ty else {
+                    unreachable!("checked Fixed")
+                };
+                Value::Fixed {
+                    raw: *raw,
+                    bits: format.bits,
+                    frac: format.frac,
+                }
+            }
+            ExprKind::Rescale(value) => {
+                let Value::Fixed { raw, bits, frac } = self.evaluate_expr(value, locals) else {
+                    unreachable!("checked Fixed rescale")
+                };
+                let Type::Fixed(to) = expr.ty else {
+                    unreachable!("checked Fixed")
+                };
+                Value::Fixed {
+                    raw: crate::fixed::rescale(raw, crate::fixed::Format { bits, frac }, to),
+                    bits: to.bits,
+                    frac: to.frac,
+                }
+            }
+            ExprKind::ToFixed(value) => {
+                let Type::Fixed(format) = expr.ty else {
+                    unreachable!("checked Fixed")
+                };
+                let number = match self.evaluate_expr(value, locals) {
+                    Value::I64(value) => value as f64,
+                    Value::F32(value) => f64::from(value),
+                    Value::F64(value) => value,
+                    Value::Fixed { raw, bits, frac } => {
+                        crate::fixed::to_f64(raw, crate::fixed::Format { bits, frac })
+                    }
+                    _ => unreachable!("checked fixed conversion"),
+                };
+                let (raw, _) = crate::fixed::from_f64(number, format).unwrap_or((
+                    if number.is_sign_negative() {
+                        format.min_raw()
+                    } else {
+                        format.max_raw()
+                    },
+                    0.0,
+                ));
+                Value::Fixed {
+                    raw,
+                    bits: format.bits,
+                    frac: format.frac,
+                }
+            }
+            ExprKind::FixedToF64(value) => {
+                let Value::Fixed { raw, bits, frac } = self.evaluate_expr(value, locals) else {
+                    unreachable!("checked Fixed")
+                };
+                Value::F64(crate::fixed::to_f64(
+                    raw,
+                    crate::fixed::Format { bits, frac },
+                ))
+            }
             ExprKind::Duration(value) => Value::Duration(*value),
             ExprKind::Nanoseconds(value) => match self.evaluate_expr(value, locals) {
                 Value::Duration(ns) => Value::I64(ns),
@@ -320,13 +383,21 @@ impl Program {
             ExprKind::ToF64(value) => {
                 Value::F64(self.evaluate_expr(value, locals).integer() as f64)
             }
-            ExprKind::ToF32(value) => {
-                Value::F32(self.evaluate_expr(value, locals).integer() as f32)
-            }
+            ExprKind::ToF32(value) => match self.evaluate_expr(value, locals) {
+                Value::I64(number) => Value::F32(number as f32),
+                Value::F32(number) => Value::F32(number),
+                Value::F64(number) => Value::F32(number as f32),
+                _ => unreachable!("checked F32 conversion"),
+            },
             ExprKind::Abs(value) => match self.evaluate_expr(value, locals) {
                 Value::I64(number) => Value::I64(number.wrapping_abs()),
                 Value::F32(number) => Value::F32(number.abs()),
                 Value::F64(number) => Value::F64(number.abs()),
+                Value::Fixed { raw, bits, frac } => Value::Fixed {
+                    raw: crate::fixed::abs(raw, crate::fixed::Format { bits, frac }),
+                    bits,
+                    frac,
+                },
                 _ => unreachable!("checked abs"),
             },
             ExprKind::Length(value) => {
@@ -358,6 +429,16 @@ impl Program {
                             unreachable!("checked F32")
                         };
                         Value::F32(-number)
+                    }
+                    Unary::Neg if matches!(value, Value::Fixed { .. }) => {
+                        let Value::Fixed { raw, bits, frac } = value else {
+                            unreachable!("checked Fixed")
+                        };
+                        Value::Fixed {
+                            raw: crate::fixed::neg(raw, crate::fixed::Format { bits, frac }),
+                            bits,
+                            frac,
+                        }
                     }
                     Unary::Neg => Value::F64(-value.number()),
                 }
@@ -473,6 +554,61 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
             Binary::Eq => Value::Bool(left == right),
             Binary::Ne => Value::Bool(left != right),
             _ => unreachable!("checked Boolean comparison"),
+        };
+    }
+    if let (
+        Value::Fixed {
+            raw: left,
+            bits: left_bits,
+            frac: left_frac,
+        },
+        Value::Fixed {
+            raw: right,
+            bits: right_bits,
+            frac: right_frac,
+        },
+    ) = (&left, &right)
+    {
+        let left_fmt = crate::fixed::Format {
+            bits: *left_bits,
+            frac: *left_frac,
+        };
+        let right_fmt = crate::fixed::Format {
+            bits: *right_bits,
+            frac: *right_frac,
+        };
+        return match op {
+            Binary::Eq => Value::Bool(left == right),
+            Binary::Ne => Value::Bool(left != right),
+            Binary::Lt => Value::Bool(left < right),
+            Binary::Le => Value::Bool(left <= right),
+            Binary::Gt => Value::Bool(left > right),
+            Binary::Ge => Value::Bool(left >= right),
+            Binary::Add => Value::Fixed {
+                raw: crate::fixed::add(*left, *right, left_fmt),
+                bits: left_fmt.bits,
+                frac: left_fmt.frac,
+            },
+            Binary::Sub => Value::Fixed {
+                raw: crate::fixed::sub(*left, *right, left_fmt),
+                bits: left_fmt.bits,
+                frac: left_fmt.frac,
+            },
+            Binary::Mul => {
+                let (raw, format) = crate::fixed::mul(*left, *right, left_fmt, right_fmt)
+                    .expect("checked fixed product");
+                Value::Fixed {
+                    raw,
+                    bits: format.bits,
+                    frac: format.frac,
+                }
+            }
+            Binary::Div => Value::Fixed {
+                raw: crate::fixed::div(*left, *right, left_fmt),
+                bits: left_fmt.bits,
+                frac: left_fmt.frac,
+            },
+            Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
         };
     }
     if let (Value::F32(left), Value::F32(right)) = (&left, &right) {

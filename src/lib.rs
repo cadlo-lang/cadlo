@@ -3,6 +3,7 @@
 
 mod blocks;
 mod eval;
+mod fixed;
 mod generics;
 mod host_runtime;
 mod ir;
@@ -15,6 +16,7 @@ mod testing;
 mod units;
 
 pub use eval::Value;
+pub use fixed::Format;
 pub use host_runtime::CsvTable;
 pub use ir::{Enum, Function, Program, Record, Type};
 pub use migrate::migrate_source;

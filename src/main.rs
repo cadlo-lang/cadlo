@@ -2,6 +2,7 @@
 
 mod application;
 mod bldc;
+mod compare_cli;
 mod current_io;
 mod current_vectors;
 mod drive_io;
@@ -32,6 +33,7 @@ Usage:
   cadlo run <source.cadlo> --hall-stdio
   cadlo run <source.cadlo> --drive-stdio
   cadlo emit-rust <source.cadlo> [--output <library.rs>]
+  cadlo compare <source.cadlo> [--types Name=Type] [--trace <inputs.csv>]
   cadlo plot <trace.csv> [--x <column>] [--series <column>]... [--output <plot.html|plot.svg>] [--no-open]
 
 Supports typed controllers, local imports, thermal replay, and BLDC current-vector checks.";
@@ -70,6 +72,7 @@ fn dispatch(mut args: Vec<String>) -> Result<ExitCode, String> {
 
 fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
     match args {
+        [command, options @ ..] if command == "compare" => compare_cli::run(options, stdout),
         [command, options @ ..] if command == "plot" => plot::run(options, stdout),
         [command, options @ ..] if command == "fmt" => fmt_cli::run(options, stdout),
         [command, source, options @ ..] if command == "test" => {
