@@ -220,6 +220,7 @@ fn controller_subset_accepts_shipped_controllers_and_static_loops() {
     let path = scratch.write(
         "controller.cadlo",
         r#"import std.Io
+period 1 s
 const EXTRA = 1
 
 enum Mode {
@@ -272,7 +273,9 @@ fn controller_subset_checks_the_entry_point_contract() {
         .replace("(State(heating), heating)", "(heating, heating)");
     scratch.write("controller.cadlo", &source);
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
-    assert!(message.contains("must take (State, Input) and return (State, Output)"));
+    assert!(message.contains(
+        "must take (State, Input) or (State, Input, Time.Clock) and return (State, Output)"
+    ));
 }
 
 #[test]
@@ -854,7 +857,7 @@ fn reports_source_locations_for_type_and_field_errors() {
     );
     let message = failure(cadlo().arg("check").arg(&path));
     assert!(
-        message.contains(":15:8: error[E0201]: expected Bool, found F64"),
+        message.contains(":17:8: error[E0201]: expected Bool, found F64"),
         "{message}"
     );
 
@@ -864,7 +867,7 @@ fn reports_source_locations_for_type_and_field_errors() {
     );
     let message = failure(cadlo().arg("check").arg(&path));
     assert!(
-        message.contains(":22:28: error[E0103]: record 'State' has no field 'missing'"),
+        message.contains(":24:28: error[E0103]: record 'State' has no field 'missing'"),
         "{message}"
     );
 }

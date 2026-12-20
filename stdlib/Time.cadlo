@@ -1,0 +1,13 @@
+module Time {
+    public Clock, seconds
+
+    struct Clock {
+        tick: I64
+        now: Instant
+        elapsed_ticks: I64
+    }
+
+    fn seconds(duration: Duration) -> F64 {
+        return F64(nanoseconds(duration)) / 1000000000.0
+    }
+}

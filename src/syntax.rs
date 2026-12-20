@@ -89,6 +89,13 @@ pub struct Scope {
     pub constants: Vec<(Name, Expr)>,
     pub functions: Vec<Function>,
     pub public: Vec<Name>,
+    pub period: Option<Period>,
+}
+
+#[derive(Debug)]
+pub struct Period {
+    pub span: Span,
+    pub value: Expr,
 }
 
 #[derive(Debug)]
@@ -182,6 +189,7 @@ pub enum ExprKind {
     I64(i64),
     F64(f64),
     String(String),
+    Duration(i64),
     Tuple(Vec<Expr>),
     Vector(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
@@ -232,6 +240,7 @@ pub(crate) enum Kind<'a> {
     Public,
     Enum,
     Const,
+    Period,
     Export,
     Fn,
     Function,
@@ -305,6 +314,7 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     "public" => Kind::Public,
                     "enum" => Kind::Enum,
                     "const" => Kind::Const,
+                    "period" => Kind::Period,
                     "export" => Kind::Export,
                     "fn" => Kind::Fn,
                     "function" => Kind::Function,
@@ -600,13 +610,27 @@ impl<'a> Parser<'a> {
                 self.enum_decl().map(|item| scope.enums.push(item))
             } else if self.eat(Kind::Const) {
                 self.constant().map(|item| scope.constants.push(item))
+            } else if self.at(Kind::Period) {
+                self.period().and_then(|period| {
+                    if scope.period.is_some() {
+                        Err(Diagnostic::new(
+                            "E0002",
+                            period.span,
+                            "a scope declares its sample period once",
+                        ))
+                    } else {
+                        scope.period = Some(period);
+                        Ok(())
+                    }
+                })
             } else if self.at(Kind::Export) || self.at(Kind::Fn) {
                 self.function()
                     .map(|function| scope.functions.push(function))
             } else if file.is_none() && self.eat(Kind::Public) {
                 self.public_names().map(|names| scope.public.extend(names))
             } else {
-                Err(self.expected("a declaration (import, module, struct, enum, const, or fn)"))
+                Err(self
+                    .expected("a declaration (import, module, struct, enum, const, period, or fn)"))
             };
             if let Err(error) = declaration {
                 self.diagnostics.push(error);
@@ -670,6 +694,7 @@ impl<'a> Parser<'a> {
             Kind::Record,
             Kind::Enum,
             Kind::Const,
+            Kind::Period,
             Kind::Fn,
             Kind::Export,
         ]
@@ -726,6 +751,19 @@ impl<'a> Parser<'a> {
         let value = self.expr(0)?;
         self.line_end()?;
         Ok((name, value))
+    }
+
+    fn period(&mut self) -> Parsed<Period> {
+        let start = self.take().span;
+        let value = self.expr(0)?;
+        self.line_end()?;
+        Ok(Period {
+            span: Span {
+                start: start.start,
+                end: value.span.end,
+            },
+            value,
+        })
     }
 
     fn typed_name(&mut self) -> Parsed<(Name, TypeRef)> {
@@ -969,6 +1007,21 @@ impl<'a> Parser<'a> {
         Ok(name)
     }
 
+    fn duration_unit(&mut self) -> Option<&'static str> {
+        let Kind::Name(name) = self.token().kind else {
+            return None;
+        };
+        let unit = match name {
+            "ns" => "ns",
+            "us" => "us",
+            "ms" => "ms",
+            "s" => "s",
+            _ => return None,
+        };
+        self.take();
+        Some(unit)
+    }
+
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
         if self.depth == 128 {
             return Err(Diagnostic::new(
@@ -1102,10 +1155,21 @@ impl<'a> Parser<'a> {
                 let value = text.parse::<i64>().map_err(|_| {
                     Diagnostic::new("E0004", token.span, "I64 literal out of range")
                 })?;
-                ExprKind::I64(value)
+                if let Some(unit) = self.duration_unit() {
+                    ExprKind::Duration(duration_ns(value, unit, token.span)?)
+                } else {
+                    ExprKind::I64(value)
+                }
             }
             Kind::Number(text) => {
                 self.take();
+                if self.duration_unit().is_some() {
+                    return Err(Diagnostic::new(
+                        "E0004",
+                        token.span,
+                        "a duration literal uses a whole number of ns, us, ms or s",
+                    ));
+                }
                 let value = text
                     .parse::<f64>()
                     .ok()
@@ -1183,4 +1247,17 @@ impl<'a> Parser<'a> {
         };
         Ok((label, self.expr(0)?))
     }
+}
+
+fn duration_ns(count: i64, unit: &str, span: Span) -> Parsed<i64> {
+    let scale = match unit {
+        "ns" => 1,
+        "us" => 1_000,
+        "ms" => 1_000_000,
+        "s" => 1_000_000_000,
+        _ => unreachable!("checked duration unit"),
+    };
+    count
+        .checked_mul(scale)
+        .ok_or_else(|| Diagnostic::new("E0004", span, "duration literal out of range"))
 }

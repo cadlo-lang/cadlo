@@ -11,8 +11,10 @@ By default the check uses the exported `init` and `step` entry points. Pass two 
 
 ## Interface and data
 
+- A controller declares its sample period once, as in `period 1 s` or `period 100 us`. The declaration injects the constant `PERIOD`. `cadlo check --controller` rejects a controller that omits it.
 - `init() -> State` creates the initial state.
 - `step(previous: State, input: Input) -> (State, Output)` takes the state and a sampled input value. The first result has the same type as the initial state. The runner retains it for the next tick.
+- A controller that needs time takes an optional third argument: `step(previous: State, input: Input, clock: Time.Clock) -> (State, Output)`. `clock.tick` is the sample number, `clock.now` is `tick * PERIOD`, and `clock.elapsed_ticks` is 1 unless the runner skipped samples.
 - State, input, and output can use `Bool`, `I64`, `F64`, structs, tagged enums with fixed-size payloads, tuples, and fixed-size vectors such as `Vec<F64, 3>`. The same type rules apply to helper functions and local values.
 - Use typed-by-value inputs for quantities supplied by the runner, such as setpoints and tunable gains. For settings fixed in the source, use scalar `const` declarations. For several tunable values, group them in a record within the input. The runner can supply the same record on every step until a setting changes. The v1 initializer takes no arguments.
 - Numerical operations include `std.Math`. Some operations, including `sin`, `cos`, and `sqrt`, currently require hosted math in generated Rust. Use `cadlo check <source> --no-std` separately to check whether the entire source can be emitted for the current bare-metal Rust target.

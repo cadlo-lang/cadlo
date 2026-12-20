@@ -6,9 +6,11 @@ The name comes from **cad**ence and **lo**op, the two things every sampled contr
 
 ```text
 import std.Control
+import std.Time
 
 module ThermalController {
     public State, Input, init, step
+    period 1 s
 
     struct State {
         integral: F64
@@ -24,7 +26,7 @@ module ThermalController {
     }
 
     fn step(previous: State, input: Input) -> (State, F64) {
-        config = Control.PI(0.12, 0.02, 1.0, 0.0, 1.0)
+        config = Control.PI(0.12, 0.02, Time.seconds(PERIOD), 0.0, 1.0)
         integral, heater = Control.pi_clamp(config, previous.integral, input.setpoint_c - input.temperature_c)
         return (State(integral), heater)
     }

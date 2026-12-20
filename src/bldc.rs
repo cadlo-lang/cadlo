@@ -104,9 +104,13 @@ pub fn serve_drive(
         .ok_or("missing 'drive_step' host entry point")?;
     let initial = &program.functions()[init];
     let function = &program.functions()[step];
-    let [state, request] = function.parameters.as_slice() else {
-        return Err("expected drive_step(DriveState, DriveInput)".into());
+    let [state, request, clock] = function.parameters.as_slice() else {
+        return Err("expected drive_step(DriveState, DriveInput, Time.Clock)".into());
     };
+    if !program.step_uses_clock(step) {
+        return Err("expected drive_step clock argument Time.Clock".into());
+    }
+    let _ = clock;
     let Type::Tuple(results) = &function.result else {
         return Err("expected drive_step to return (DriveState, DriveStatus)".into());
     };
@@ -116,12 +120,16 @@ pub fn serve_drive(
     if !initial.parameters.is_empty() || &initial.result != state || next_state != state {
         return Err("drive_init and drive_step must have compatible state signatures".into());
     }
+    if program.period().is_none() {
+        return Err(
+            "drive controller requires a period declaration, such as `period 100 us`".into(),
+        );
+    }
     check_fields(
         program,
         request,
         "DriveInput",
         [
-            ("tick", Type::I64),
             ("hall_code", Type::I64),
             ("start", Type::Bool),
             ("reset", Type::Bool),
@@ -159,7 +167,6 @@ pub fn serve_drive(
     let mut state = Some(program.evaluate(init, Vec::new())?);
     drive_io::serve(input, output, |sample| {
         let request = Value::Record(vec![
-            Value::I64(sample.tick),
             Value::I64(sample.hall_code),
             Value::Bool(sample.start),
             Value::Bool(sample.reset),
@@ -168,7 +175,11 @@ pub fn serve_drive(
             Value::F64(sample.i_b),
             Value::F64(sample.target_rpm),
         ]);
-        let Ok(Value::Tuple(result)) = program.evaluate(step, vec![state.take().unwrap(), request])
+        let clock = program
+            .clock(sample.tick, sample.elapsed_ticks)
+            .expect("checked drive clock");
+        let Ok(Value::Tuple(result)) =
+            program.evaluate(step, vec![state.take().unwrap(), request, clock])
         else {
             unreachable!("checked drive_step result");
         };

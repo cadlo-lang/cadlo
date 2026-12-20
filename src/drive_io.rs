@@ -2,6 +2,7 @@ use std::io::{BufRead, Write};
 
 pub struct DriveInput {
     pub tick: i64,
+    pub elapsed_ticks: i64,
     pub hall_code: i64,
     pub start: bool,
     pub reset: bool,
@@ -35,8 +36,16 @@ pub fn serve(
                 index + 1
             ));
         }
+        let elapsed_ticks = if previous_tick < 0 {
+            1
+        } else {
+            sample.tick - previous_tick
+        };
         previous_tick = sample.tick;
-        let result = step(sample);
+        let result = step(DriveInput {
+            elapsed_ticks,
+            ..sample
+        });
         let [angle, rpm, ramp, requested, applied, speed_i, integral_d, integral_q, alpha, beta] =
             result.values;
         if result.values.iter().any(|value| !value.is_finite()) {
@@ -71,6 +80,7 @@ fn parse(line: &str) -> Result<DriveInput, &'static str> {
     }
     Ok(DriveInput {
         tick: tick.parse().map_err(|_| "invalid drive tick")?,
+        elapsed_ticks: 1,
         hall_code: hall_code.parse().map_err(|_| "invalid Hall code")?,
         start: boolean(start)?,
         reset: boolean(reset)?,

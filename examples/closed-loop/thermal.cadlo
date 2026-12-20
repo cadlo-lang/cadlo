@@ -1,6 +1,7 @@
 import ThermalController
 import Trace
 import std.Test
+import std.Time
 
 const TICKS = 60
 const SETPOINT = 30.0
@@ -15,9 +16,11 @@ fn init_loop() -> LoopState {
     return LoopState(ThermalController.init(), 20.0)
 }
 
-# A one-second difference equation with a 20 C ambient temperature.
+# The plant is a first-order heater with a 20 C ambient temperature.
+# The 0.1 and 2.0 coefficients are per-second rates, scaled by the controller period.
 fn plant_step(temperature_c: F64, heater: F64) -> F64 {
-    return temperature_c + 0.1 * (20.0 - temperature_c) + 2.0 * heater
+    dt = Time.seconds(ThermalController.PERIOD)
+    return temperature_c + dt * (0.1 * (20.0 - temperature_c) + 2.0 * heater)
 }
 
 fn tick(state: LoopState) -> (LoopState, F64) {

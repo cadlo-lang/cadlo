@@ -7,7 +7,7 @@ init = "drive_init"
 step = "drive_step"
 
 [clock]
-period_ns = 100000
+# The controller source declares `period 100 us`.
 steps = 25000
 
 [plant]
@@ -27,7 +27,6 @@ v_beta = 0.0
 
 # The keys are fields of the Cadlo controller's input record.
 [inputs]
-tick = { clock = "tick" }
 hall_code = { signal = "hall_code", conversion = "exact_i64" }
 start = { pulse_at_tick = 0 }
 reset = { value = false }

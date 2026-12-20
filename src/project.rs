@@ -140,6 +140,7 @@ fn resolve_import(owner: &SourceKey, import: &Import) -> Result<(SourceKey, Stri
             "Text" => include_str!("../stdlib/Text.cadlo"),
             "Io" => include_str!("../stdlib/Io.cadlo"),
             "Test" => include_str!("../stdlib/Test.cadlo"),
+            "Time" => include_str!("../stdlib/Time.cadlo"),
             _ => return Err(format!("unknown standard-library module 'std.{module}'")),
         };
         return Ok((SourceKey::Bundled(text), format!("std.{module}")));

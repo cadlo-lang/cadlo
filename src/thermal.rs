@@ -18,8 +18,13 @@ pub fn replay(program: &Program, csv: &str) -> Result<String, String> {
         return Err("expected init() -> State with a Boolean heating field".into());
     }
     let step_fn = &program.functions()[step];
-    let [previous, Type::Record(input_index)] = step_fn.parameters.as_slice() else {
-        return Err("expected step(State, Input) -> (State, Bool)".into());
+    let (previous, input_index) = match step_fn.parameters.as_slice() {
+        [previous, Type::Record(input_index)] => (previous, input_index),
+        [previous, Type::Record(input_index), clock] if program.step_uses_clock(step) => {
+            let _ = clock;
+            (previous, input_index)
+        }
+        _ => return Err("expected step(State, Input) -> (State, Bool)".into()),
     };
     if previous != state_ty || step_fn.result != Type::Tuple(vec![state_ty.clone(), Type::Bool]) {
         return Err("expected step(State, Input) -> (State, Bool)".into());
@@ -55,8 +60,11 @@ pub fn replay(program: &Program, csv: &str) -> Result<String, String> {
         if order {
             fields.swap(0, 1);
         }
-        let Value::Tuple(result) = program.evaluate(step, vec![state, Value::Record(fields)])?
-        else {
+        let mut arguments = vec![state, Value::Record(fields)];
+        if program.step_uses_clock(step) {
+            arguments.push(program.clock(tick as i64, 1)?);
+        }
+        let Value::Tuple(result) = program.evaluate(step, arguments)? else {
             unreachable!("checked step signature")
         };
         let [next, command] = result.try_into().expect("checked step return arity");

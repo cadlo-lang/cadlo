@@ -7,6 +7,8 @@ pub enum Type {
     Bool,
     I64,
     F64,
+    Duration,
+    Instant,
     String,
     CsvTable,
     Record(usize),
@@ -23,6 +25,7 @@ pub struct Program {
     pub(crate) entrypoints: BTreeMap<String, usize>,
     pub(crate) uses_host_math: bool,
     pub(crate) uses_host_runtime: bool,
+    pub(crate) period_ns: Option<i64>,
 }
 
 pub struct Enum {
@@ -85,6 +88,8 @@ pub enum ExprKind {
     Bool(bool),
     I64(i64),
     F64(f64),
+    Duration(i64),
+    Nanoseconds(Box<Expr>),
     String(String),
     Tuple(Vec<Expr>),
     Vector(Vec<Expr>),
@@ -240,7 +245,7 @@ impl Program {
             Type::Enum(index) => self.enums[*index].payloads.iter().all(Vec::is_empty),
             Type::Tuple(items) => items.iter().all(|ty| self.is_copy(ty)),
             Type::Vector(item, _) => self.is_copy(item),
-            Type::Bool | Type::I64 | Type::F64 => true,
+            Type::Bool | Type::I64 | Type::F64 | Type::Duration | Type::Instant => true,
         }
     }
 
@@ -287,15 +292,49 @@ impl Program {
             ([previous, _], Type::Tuple(items)) => {
                 matches!(items.as_slice(), [next, _] if previous == state && next == state)
             }
+            ([previous, _, clock], Type::Tuple(items)) => {
+                matches!(items.as_slice(), [next, _] if previous == state && next == state)
+                    && self.is_clock(clock)
+            }
             _ => false,
         };
         if !valid_step {
             return Err(format!(
-                "controller '{step}' must take (State, Input) and return (State, Output), using the {} returned by '{init}' as State",
+                "controller '{step}' must take (State, Input) or (State, Input, Time.Clock) and return (State, Output), using the {} returned by '{init}' as State",
                 self.type_name(state)
             ));
         }
         Ok((initial, update))
+    }
+
+    fn is_clock(&self, ty: &Type) -> bool {
+        let Type::Record(index) = ty else {
+            return false;
+        };
+        let record = &self.records[*index];
+        display_name(&record.name) == "Time.Clock"
+            && record.fields
+                == [
+                    ("tick".into(), Type::I64),
+                    ("now".into(), Type::Instant),
+                    ("elapsed_ticks".into(), Type::I64),
+                ]
+    }
+
+    /// Sample period declared in the root source, in nanoseconds.
+    pub fn period(&self) -> Option<i64> {
+        self.period_ns
+    }
+
+    pub(crate) fn clock_record(&self) -> Option<usize> {
+        (0..self.records.len()).find(|&index| self.is_clock(&Type::Record(index)))
+    }
+
+    pub fn step_uses_clock(&self, step: usize) -> bool {
+        matches!(
+            self.functions[step].parameters.as_slice(),
+            [_, _, clock] if self.is_clock(clock)
+        )
     }
 
     fn controller_host_type(&self, ty: &Type) -> Option<&'static str> {
@@ -314,7 +353,7 @@ impl Program {
                 .find_map(|ty| self.controller_host_type(ty)),
             Type::Tuple(items) => items.iter().find_map(|ty| self.controller_host_type(ty)),
             Type::Vector(item, _) => self.controller_host_type(item),
-            Type::Bool | Type::I64 | Type::F64 => None,
+            Type::Bool | Type::I64 | Type::F64 | Type::Duration | Type::Instant => None,
         }
     }
 
@@ -355,6 +394,8 @@ impl Program {
             Type::Bool => "Bool".into(),
             Type::I64 => "I64".into(),
             Type::F64 => "F64".into(),
+            Type::Duration => "Duration".into(),
+            Type::Instant => "Instant".into(),
             Type::String => "String".into(),
             Type::CsvTable => "CsvTable".into(),
             Type::Record(index) => display_name(&self.records[*index].name).into(),
@@ -385,6 +426,90 @@ impl Program {
                 self.type_name(actual)
             ),
         )
+    }
+}
+
+fn inject_period<'a>(
+    scope: &mut Scope<'a>,
+    period: &'a syntax::Period,
+    public: bool,
+) -> Result<(), Diagnostic> {
+    if scope
+        .insert(
+            "PERIOD",
+            Member {
+                symbol: Symbol::Constant(&period.value),
+                public,
+            },
+        )
+        .is_some()
+    {
+        return Err(Diagnostic::new(
+            "E0102",
+            period.span,
+            "PERIOD is reserved for the declared sample period",
+        ));
+    }
+    Ok(())
+}
+
+fn time_or_numeric_binary(
+    op: Binary,
+    left: &Type,
+    right: &Type,
+    left_copy: bool,
+) -> (Type, Type, Type) {
+    match op {
+        Binary::And | Binary::Or => (Type::Bool, Type::Bool, Type::Bool),
+        Binary::Eq | Binary::Ne
+            if matches!(
+                left,
+                Type::Bool | Type::String | Type::Duration | Type::Instant
+            ) || matches!(left, Type::Enum(_)) && left_copy =>
+        {
+            (left.clone(), left.clone(), Type::Bool)
+        }
+        Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge
+            if matches!(left, Type::Duration | Type::Instant | Type::I64) =>
+        {
+            (left.clone(), left.clone(), Type::Bool)
+        }
+        Binary::Add | Binary::Sub if *left == Type::Duration => {
+            (Type::Duration, Type::Duration, Type::Duration)
+        }
+        Binary::Sub if *left == Type::Instant && *right == Type::Duration => {
+            (Type::Instant, Type::Duration, Type::Instant)
+        }
+        Binary::Sub if *left == Type::Instant => (Type::Instant, Type::Instant, Type::Duration),
+        Binary::Add if *left == Type::Instant => (Type::Instant, Type::Duration, Type::Instant),
+        Binary::Div => (Type::F64, Type::F64, Type::F64),
+        _ if *left == Type::I64 => (
+            Type::I64,
+            Type::I64,
+            match op {
+                Binary::Add | Binary::Sub | Binary::Mul | Binary::Div => Type::I64,
+                _ => Type::Bool,
+            },
+        ),
+        op => (
+            Type::F64,
+            Type::F64,
+            match op {
+                Binary::Add | Binary::Sub | Binary::Mul | Binary::Div => Type::F64,
+                _ => Type::Bool,
+            },
+        ),
+    }
+}
+
+fn duration_literal(expr: &syntax::Expr) -> Result<i64, Diagnostic> {
+    match expr.kind {
+        syntax::ExprKind::Duration(ns) => Ok(ns),
+        _ => Err(Diagnostic::new(
+            "E0211",
+            expr.span,
+            "period requires a duration literal, such as `1 s` or `100 us`",
+        )),
     }
 }
 
@@ -501,6 +626,7 @@ pub fn check(project: &Project, controller_profile: bool) -> Result<Program, Dia
         entrypoints: BTreeMap::new(),
         uses_host_math: false,
         uses_host_runtime: false,
+        period_ns: None,
     };
 
     let mut scopes = Scopes::new();
@@ -510,6 +636,8 @@ pub fn check(project: &Project, controller_profile: bool) -> Result<Program, Dia
             ("Bool", Type::Bool),
             ("I64", Type::I64),
             ("F64", Type::F64),
+            ("Duration", Type::Duration),
+            ("Instant", Type::Instant),
             ("String", Type::String),
             ("CsvTable", Type::CsvTable),
         ] {
@@ -582,6 +710,7 @@ pub fn check(project: &Project, controller_profile: bool) -> Result<Program, Dia
                 syntax::ExprKind::Bool(_)
                     | syntax::ExprKind::I64(_)
                     | syntax::ExprKind::F64(_)
+                    | syntax::ExprKind::Duration(_)
                     | syntax::ExprKind::String(_)
             ) {
                 return Err(Diagnostic::new(
@@ -590,6 +719,32 @@ pub fn check(project: &Project, controller_profile: bool) -> Result<Program, Dia
                     "this slice requires a scalar literal for const",
                 ));
             }
+        }
+        if let Some(period) = &source.period {
+            let ns = duration_literal(&period.value)?;
+            if namespace.file == 0 {
+                if program.period_ns.replace(ns).is_some() {
+                    return Err(Diagnostic::new(
+                        "E0211",
+                        period.span,
+                        "a controller source declares its sample period once",
+                    ));
+                }
+            } else if ns <= 0 {
+                return Err(Diagnostic::new(
+                    "E0211",
+                    period.span,
+                    "a sample period must be positive",
+                ));
+            }
+            if ns <= 0 {
+                return Err(Diagnostic::new(
+                    "E0211",
+                    period.span,
+                    "a sample period must be positive",
+                ));
+            }
+            inject_period(scope, period, namespace.module.is_some())?;
         }
         for function in &source.functions {
             add_symbol(scope, &function.name, Symbol::Function(functions.len()))?;
@@ -853,7 +1008,14 @@ fn type_dependencies(ty: &Type, record_count: usize, edges: &mut BTreeSet<usize>
             }
         }
         Type::Vector(item, _) => type_dependencies(item, record_count, edges),
-        Type::Bool | Type::I64 | Type::F64 | Type::String | Type::CsvTable | Type::List(_) => {}
+        Type::Bool
+        | Type::I64
+        | Type::F64
+        | Type::Duration
+        | Type::Instant
+        | Type::String
+        | Type::CsvTable
+        | Type::List(_) => {}
     }
 }
 
@@ -1223,6 +1385,7 @@ impl Checker<'_> {
             E::Bool(value) => (ExprKind::Bool(*value), Type::Bool),
             E::I64(value) => (ExprKind::I64(*value), Type::I64),
             E::F64(value) => (ExprKind::F64(*value), Type::F64),
+            E::Duration(value) => (ExprKind::Duration(*value), Type::Duration),
             E::String(value) => {
                 self.uses_host_runtime = true;
                 (ExprKind::String(value.clone()), Type::String)
@@ -1364,6 +1527,7 @@ impl Checker<'_> {
                 let ty = match op {
                     Unary::Not => Type::Bool,
                     Unary::Neg if checked.ty == Type::I64 => Type::I64,
+                    Unary::Neg if checked.ty == Type::Duration => Type::Duration,
                     Unary::Neg => Type::F64,
                 };
                 self.require(value.span, &ty, &checked.ty)?;
@@ -1372,25 +1536,14 @@ impl Checker<'_> {
             E::Binary(op, left, right) => {
                 let checked_left = self.expr(left, initialized)?;
                 let checked_right = self.expr(right, initialized)?;
-                let operand = match op {
-                    Binary::And | Binary::Or => Type::Bool,
-                    Binary::Div => Type::F64,
-                    Binary::Eq | Binary::Ne
-                        if matches!(checked_left.ty, Type::Bool | Type::String)
-                            || matches!(checked_left.ty, Type::Enum(_))
-                                && self.program.is_copy(&checked_left.ty) =>
-                    {
-                        checked_left.ty.clone()
-                    }
-                    _ if checked_left.ty == Type::I64 => Type::I64,
-                    _ => Type::F64,
-                };
+                let (operand, right_ty, result) = time_or_numeric_binary(
+                    *op,
+                    &checked_left.ty,
+                    &checked_right.ty,
+                    self.program.is_copy(&checked_left.ty),
+                );
                 self.require(left.span, &operand, &checked_left.ty)?;
-                self.require(right.span, &operand, &checked_right.ty)?;
-                let result = match op {
-                    Binary::Add | Binary::Sub | Binary::Mul | Binary::Div => operand,
-                    _ => Type::Bool,
-                };
+                self.require(right.span, &right_ty, &checked_right.ty)?;
                 (
                     ExprKind::Binary(*op, Box::new(checked_left), Box::new(checked_right)),
                     result,
@@ -1520,6 +1673,18 @@ impl Checker<'_> {
                     let checked = self.check_arguments(name, arguments, expected, initialized)?;
                     return Ok((ExprKind::Variant(*id, slot, checked), Type::Enum(*id)));
                 }
+            }
+            if name.text == "nanoseconds" {
+                let [(_, value)] = arguments else {
+                    return Err(Diagnostic::new(
+                        "E0206",
+                        name.span,
+                        "nanoseconds expects one argument",
+                    ));
+                };
+                let value = self.expr(value, initialized)?;
+                self.require(value.span, &Type::Duration, &value.ty)?;
+                return Ok((ExprKind::Nanoseconds(Box::new(value)), Type::I64));
             }
             if name.text == "length" {
                 let [(_, value)] = arguments else {
