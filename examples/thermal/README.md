@@ -4,6 +4,7 @@ The controller starts with heating off. On each one-second tick it turns heating
 
 - [control.cadlo](control.cadlo) is the Cadlo block used by both backends. The compiler lowers `export Thermal every 1 s` to `init` and `step`.
 - [supervisor.cadlo](supervisor.cadlo) is a hotend heater supervisor written as a block with states.
+- [hotend.cadlo](hotend.cadlo) is the PI hotend controller. Bind `Signal` to `F64` or `Fixed<I32, 16>` and compare the two builds with `cadlo compare`.
 - [reference.rs](reference.rs) implements the intended behavior in hand-written Rust.
 - [reference.jl](reference.jl) implements the same controller and trace replay in Julia.
 - [trace.csv](trace.csv) captures expected outputs and next states for inclusive thresholds, hysteresis, a sensor fault, and recovery.
@@ -14,6 +15,7 @@ From the repository root, check the program, replay its trace, and emit the Rust
 cargo run --locked --offline --bin cadlo -- check examples/thermal/control.cadlo
 cargo run --locked --offline --bin cadlo -- run examples/thermal/control.cadlo --trace examples/thermal/trace.csv
 cargo run --locked --offline --bin cadlo -- emit-rust examples/thermal/control.cadlo --output target/thermal-generated.rs
+cargo run --locked --offline --bin cadlo -- compare examples/thermal/hotend.cadlo
 ```
 
 Replay uses the integer tick as virtual time. It checks each state and output against the CSV and returns an error on the first mismatch. `cargo test --locked --offline` runs the interpreter, checks error locations, and builds and tests the generated controller with Cargo in development and release profiles using the same trace as the hand-written Rust reference.

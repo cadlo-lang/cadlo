@@ -14,3 +14,4 @@ The thermal controller can also be checked and emitted on its own.
 
     cadlo check examples/closed-loop/ThermalController.cadlo --controller
     cadlo emit-rust examples/closed-loop/ThermalController.cadlo --output thermal.rs
+    cadlo compare examples/thermal/hotend.cadlo

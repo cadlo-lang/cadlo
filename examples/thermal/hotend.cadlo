@@ -1,0 +1,20 @@
+import std.Blocks
+
+block HotendController {
+    types {
+        Signal = F64
+    }
+    input temperature_c: Signal
+    input setpoint_c: Signal
+    output heater: Signal
+
+    block error = Blocks.Difference<Signal>()
+    block pi = Blocks.PI<Signal>(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
+
+    connect setpoint_c -> error.a
+    connect temperature_c -> error.b
+    connect error.y -> pi.error
+    connect pi.command -> heater
+}
+
+export HotendController every 1 s

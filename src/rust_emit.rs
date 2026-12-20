@@ -57,6 +57,9 @@ pub fn emit(program: &Program) -> String {
         )
         .unwrap();
     }
+    if program_uses_fixed(program) {
+        emitter.output.push_str(FIXED_HELPERS);
+    }
     if program.clock_record().is_some() {
         emitter.output.push_str("pub type Clock = ");
         emitter.output.push_str(&name(
@@ -205,6 +208,7 @@ impl Emitter<'_> {
             Type::I64 => "::core::primitive::i64".into(),
             Type::F32 => "::core::primitive::f32".into(),
             Type::F64 => "::core::primitive::f64".into(),
+            Type::Fixed(format) => format.rust_ty().into(),
             Type::Duration => "Duration".into(),
             Type::Instant => "Instant".into(),
             Type::String => "::std::string::String".into(),
@@ -330,6 +334,51 @@ impl Emitter<'_> {
             ExprKind::I64(value) => format!("{value}_i64"),
             ExprKind::F32(value) => format!("{value:?}_f32"),
             ExprKind::F64(value) => format!("{value:?}_f64"),
+            ExprKind::Fixed(raw) => {
+                let Type::Fixed(format) = expr.ty else {
+                    unreachable!("checked Fixed")
+                };
+                format!("{raw} as {}", format.rust_ty())
+            }
+            ExprKind::Rescale(value) => {
+                let Type::Fixed(from) = value.ty else {
+                    unreachable!("checked Fixed rescale")
+                };
+                let Type::Fixed(to) = expr.ty else {
+                    unreachable!("checked Fixed")
+                };
+                format!(
+                    "__cadlo_fixed_rescale({} as i64, {}, {}, {}, {}) as {}",
+                    self.expr(value),
+                    from.bits,
+                    from.frac,
+                    to.bits,
+                    to.frac,
+                    to.rust_ty()
+                )
+            }
+            ExprKind::ToFixed(value) => {
+                let Type::Fixed(to) = expr.ty else {
+                    unreachable!("checked Fixed")
+                };
+                format!(
+                    "__cadlo_to_fixed({} as f64, {}, {}) as {}",
+                    self.expr(value),
+                    to.bits,
+                    to.frac,
+                    to.rust_ty()
+                )
+            }
+            ExprKind::FixedToF64(value) => {
+                let Type::Fixed(from) = value.ty else {
+                    unreachable!("checked Fixed")
+                };
+                format!(
+                    "({} as f64) / {}",
+                    self.expr(value),
+                    1u64 << from.frac
+                )
+            }
             ExprKind::Duration(value) => format!("Duration({value}_i64)"),
             ExprKind::Nanoseconds(value) => format!("{}.0", self.operand(value)),
             ExprKind::Instant(value) => format!("Instant({})", self.operand(value)),
@@ -404,6 +453,12 @@ impl Emitter<'_> {
                     self.operand(value)
                 ),
                 Type::F32 => format!("::core::primitive::f32::abs({})", self.expr(value)),
+                Type::Fixed(format) => format!(
+                    "__cadlo_fixed_abs({}, {}) as {}",
+                    self.expr(value),
+                    format.bits,
+                    format.rust_ty()
+                ),
                 _ => format!("::core::primitive::f64::abs({})", self.expr(value)),
             },
             ExprKind::Length(value) => format!("{}.len() as i64", self.borrowable(value)),
@@ -412,6 +467,17 @@ impl Emitter<'_> {
                 format!(
                     "{}.checked_neg().expect(\"Cadlo I64 overflow\")",
                     self.operand(value)
+                )
+            }
+            ExprKind::Unary(Unary::Neg, value) if matches!(value.ty, Type::Fixed(_)) => {
+                let Type::Fixed(format) = value.ty else {
+                    unreachable!("checked Fixed")
+                };
+                format!(
+                    "__cadlo_fixed_neg({}, {}) as {}",
+                    self.expr(value),
+                    format.bits,
+                    format.rust_ty()
                 )
             }
             ExprKind::Unary(Unary::Neg, value) if value.ty == Type::Duration => {
@@ -436,6 +502,9 @@ impl Emitter<'_> {
                         &self.operand(left),
                         &self.expr(right),
                     );
+                }
+                if let Type::Fixed(format) = left.ty {
+                    return fixed_binary(*op, format, &self.operand(left), &self.expr(right), &expr.ty);
                 }
                 if left.ty == Type::I64 {
                     let method = match op {
@@ -499,7 +568,11 @@ impl Emitter<'_> {
             | ExprKind::ToF32(..)
             | ExprKind::Abs(..)
             | ExprKind::Length(..)
-            | ExprKind::Index(..) => {
+            | ExprKind::Index(..)
+            | ExprKind::Rescale(..)
+            | ExprKind::ToFixed(..)
+            | ExprKind::FixedToF64(..)
+            | ExprKind::Fixed(..) => {
                 format!("({text})")
             }
             _ => text,
@@ -517,6 +590,164 @@ impl Emitter<'_> {
 fn vector_index(index: &str) -> String {
     format!("<usize as ::core::convert::TryFrom<i64>>::try_from({index}).ok().and_then(|index| index.checked_sub(1)).expect(\"Cadlo vector index out of bounds\")")
 }
+
+fn program_uses_fixed(program: &Program) -> bool {
+    program.functions().iter().any(|function| {
+        function
+            .parameters
+            .iter()
+            .chain(function.locals.iter())
+            .chain(std::iter::once(&function.result))
+            .any(|ty| type_has_fixed(program, ty))
+    }) || program.records().iter().any(|record| {
+        record
+            .fields
+            .iter()
+            .any(|(_, ty)| type_has_fixed(program, ty))
+    })
+}
+
+fn type_has_fixed(program: &Program, ty: &Type) -> bool {
+    match ty {
+        Type::Fixed(_) => true,
+        Type::Tuple(items) => items.iter().any(|item| type_has_fixed(program, item)),
+        Type::Vector(item, _) | Type::List(item) => type_has_fixed(program, item),
+        Type::Record(index) => program.records()[*index]
+            .fields
+            .iter()
+            .any(|(_, field)| type_has_fixed(program, field)),
+        Type::Enum(index) => program.enums[*index]
+            .payloads
+            .iter()
+            .flatten()
+            .any(|payload| type_has_fixed(program, payload)),
+        _ => false,
+    }
+}
+
+fn fixed_binary(
+    op: Binary,
+    format: crate::fixed::Format,
+    left: &str,
+    right: &str,
+    result: &Type,
+) -> String {
+    match op {
+        Binary::Eq => format!("{left} == {right}"),
+        Binary::Ne => format!("{left} != {right}"),
+        Binary::Lt => format!("{left} < {right}"),
+        Binary::Le => format!("{left} <= {right}"),
+        Binary::Gt => format!("{left} > {right}"),
+        Binary::Ge => format!("{left} >= {right}"),
+        Binary::Add => format!(
+            "__cadlo_fixed_add({left} as i64, {right} as i64, {}) as {}",
+            format.bits,
+            format.rust_ty()
+        ),
+        Binary::Sub => format!(
+            "__cadlo_fixed_sub({left} as i64, {right} as i64, {}) as {}",
+            format.bits,
+            format.rust_ty()
+        ),
+        Binary::Mul => {
+            let Type::Fixed(product) = result else {
+                unreachable!("checked fixed product")
+            };
+            format!(
+                "__cadlo_fixed_mul({left} as i64, {right} as i64, {}) as {}",
+                product.bits,
+                product.rust_ty()
+            )
+        }
+        Binary::Div => format!(
+            "__cadlo_fixed_div({left} as i64, {right} as i64, {}, {}) as {}",
+            format.bits,
+            format.frac,
+            format.rust_ty()
+        ),
+        _ => format!("{left} {right}"),
+    }
+}
+
+const FIXED_HELPERS: &str = r#"
+#[allow(dead_code)]
+fn __cadlo_fixed_min(bits: u32) -> i64 {
+    if bits == 64 { i64::MIN } else { -(1i64 << (bits - 1)) }
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_max(bits: u32) -> i64 {
+    if bits == 64 { i64::MAX } else { (1i64 << (bits - 1)) - 1 }
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_sat(raw: i64, bits: u32) -> i64 {
+    raw.clamp(__cadlo_fixed_min(bits), __cadlo_fixed_max(bits))
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_add(left: i64, right: i64, bits: u32) -> i64 {
+    __cadlo_fixed_sat(left.saturating_add(right), bits)
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_sub(left: i64, right: i64, bits: u32) -> i64 {
+    __cadlo_fixed_sat(left.saturating_sub(right), bits)
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_neg(value: i64, bits: u32) -> i64 {
+    __cadlo_fixed_sat(value.saturating_neg(), bits)
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_abs(value: i64, bits: u32) -> i64 {
+    if value == __cadlo_fixed_min(bits) { __cadlo_fixed_max(bits) } else { value.abs() }
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_mul(left: i64, right: i64, bits: u32) -> i64 {
+    __cadlo_fixed_sat(left.saturating_mul(right), bits)
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_div(left: i64, right: i64, bits: u32, frac: u32) -> i64 {
+    if right == 0 {
+        return if left.is_negative() { __cadlo_fixed_min(bits) } else { __cadlo_fixed_max(bits) };
+    }
+    let scaled = (left as i128) << frac;
+    let denom = right as i128;
+    let raw = if denom < 0 {
+        let numer = -scaled;
+        let denom = -denom;
+        if numer >= 0 { (numer + denom / 2) / denom } else { -(((-numer) + denom / 2) / denom) }
+    } else if scaled >= 0 {
+        (scaled + denom / 2) / denom
+    } else {
+        -(((-scaled) + denom / 2) / denom)
+    };
+    __cadlo_fixed_sat(raw as i64, bits)
+}
+#[allow(dead_code)]
+fn __cadlo_fixed_rescale(raw: i64, from_bits: u32, from_frac: u32, to_bits: u32, to_frac: u32) -> i64 {
+    let _ = from_bits;
+    let shifted = if to_frac >= from_frac {
+        let shift = to_frac - from_frac;
+        match raw.checked_shl(shift) {
+            Some(value) if shift < 63 || raw == 0 => value,
+            _ if raw.is_negative() => __cadlo_fixed_min(to_bits),
+            _ => __cadlo_fixed_max(to_bits),
+        }
+    } else {
+        let shift = from_frac - to_frac;
+        if shift == 0 {
+            raw
+        } else {
+            let half = 1i64 << (shift - 1);
+            if raw >= 0 { (raw + half) >> shift } else { -(((-raw) + half) >> shift) }
+        }
+    };
+    __cadlo_fixed_sat(shifted, to_bits)
+}
+#[allow(dead_code)]
+fn __cadlo_to_fixed(value: f64, bits: u32, frac: u32) -> i64 {
+    let scaled = value * ((1u64 << frac) as f64);
+    let raw = if scaled >= 0.0 { (scaled + 0.5) as i64 } else { (scaled - 0.5) as i64 };
+    __cadlo_fixed_sat(raw, bits)
+}
+"#;
 
 fn program_uses_time(program: &Program) -> bool {
     program.period().is_some()

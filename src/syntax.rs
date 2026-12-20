@@ -229,6 +229,7 @@ pub enum TypeRef {
     Tuple(Vec<TypeRef>),
     Vector(Box<TypeRef>, usize),
     List(Box<TypeRef>),
+    Fixed { word: Name, frac: u32, span: Span },
 }
 
 #[derive(Clone, Debug)]
@@ -304,6 +305,7 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     Field(Box<Expr>, Name),
     Call(Name, Vec<(Option<Name>, Expr)>),
+    Convert(TypeRef, Box<Expr>),
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     After(Box<Expr>),
@@ -1327,6 +1329,30 @@ impl<'a> Parser<'a> {
         self.nested(|parser| {
             if !parser.eat(Kind::Open) {
                 let name = parser.qualified_name()?;
+                if name.text == "Fixed" && matches!(parser.token().kind, Kind::Op(Binary::Lt)) {
+                    let start = name.span;
+                    parser.eat_op(Binary::Lt);
+                    let word = parser.name()?;
+                    parser.expect(Kind::Comma, "',' before the fraction bit count")?;
+                    let size = parser.expect(Kind::Number(""), "a fraction bit count")?;
+                    let Kind::Number(text) = size.kind else {
+                        unreachable!()
+                    };
+                    let frac = text.parse::<u32>().map_err(|_| {
+                        Diagnostic::new("E0004", size.span, "expected a fraction bit count")
+                    })?;
+                    if !parser.eat_op(Binary::Gt) {
+                        return Err(parser.expected("'>' after the fixed-point type"));
+                    }
+                    return Ok(TypeRef::Fixed {
+                        word,
+                        frac,
+                        span: Span {
+                            start: start.start,
+                            end: parser.tokens[parser.cursor - 1].span.end,
+                        },
+                    });
+                }
                 if name.text == "List" && parser.eat_op(Binary::Lt) {
                     let item = parser.ty()?;
                     if !parser.eat_op(Binary::Gt) {
@@ -1740,6 +1766,26 @@ impl<'a> Parser<'a> {
                             end: inner.span.end,
                         },
                         kind: ExprKind::Unary(Unary::Not, Box::new(inner)),
+                    });
+                }
+                if name.text == "Fixed" && matches!(self.token().kind, Kind::Op(Binary::Lt)) {
+                    self.cursor -= 1;
+                    let ty = self.ty()?;
+                    self.expect(Kind::Open, "'(' after the fixed-point conversion")?;
+                    let arguments = self.list(Kind::Close, "')'", Self::argument)?;
+                    let [(None, value)] = arguments.as_slice() else {
+                        return Err(Diagnostic::new(
+                            "E0002",
+                            name.span,
+                            "fixed-point conversion takes one argument",
+                        ));
+                    };
+                    return Ok(Expr {
+                        span: Span {
+                            start: name.span.start,
+                            end: self.tokens[self.cursor - 1].span.end,
+                        },
+                        kind: ExprKind::Convert(ty, Box::new(value.clone())),
                     });
                 }
                 if self.eat(Kind::Open) {

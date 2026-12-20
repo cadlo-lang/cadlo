@@ -1,55 +1,55 @@
 module Blocks {
     public Constant, Gain, Sum, Difference, Product, Saturate, UnitDelay, DiscreteIntegrator, RateLimit, Switch, PI
 
-    block Constant {
-        param value: F64 = 0.0
-        output y: F64
+    block Constant<T: Real> {
+        param value: T = 0.0
+        output y: T
         step {
             y = value
         }
     }
 
-    block Gain {
-        param k: F64 = 1.0
-        input u: F64
-        output y: F64
+    block Gain<T: Real> {
+        param k: T = 1.0
+        input u: T
+        output y: T
         step {
             y = k * u
         }
     }
 
-    block Sum {
-        input a: F64
-        input b: F64
-        output y: F64
+    block Sum<T: Real> {
+        input a: T
+        input b: T
+        output y: T
         step {
             y = a + b
         }
     }
 
-    block Difference {
-        input a: F64
-        input b: F64
-        output y: F64
+    block Difference<T: Real> {
+        input a: T
+        input b: T
+        output y: T
         step {
             y = a - b
         }
     }
 
-    block Product {
-        input a: F64
-        input b: F64
-        output y: F64
+    block Product<T: Real> {
+        input a: T
+        input b: T
+        output y: T
         step {
             y = a * b
         }
     }
 
-    block Saturate {
-        param lower: F64 = 0.0
-        param upper: F64 = 1.0
-        input u: F64
-        output y: F64
+    block Saturate<T: Real> {
+        param lower: T = 0.0
+        param upper: T = 1.0
+        input u: T
+        output y: T
         step {
             if u < lower {
                 y = lower
@@ -61,11 +61,11 @@ module Blocks {
         }
     }
 
-    block UnitDelay {
-        param initial: F64 = 0.0
-        input u: F64
-        output y: F64
-        var held: F64 = 0.0
+    block UnitDelay<T: Real> {
+        param initial: T = 0.0
+        input u: T
+        output y: T
+        var held: T = 0.0
         init {
             held = initial
             y = initial
@@ -76,11 +76,11 @@ module Blocks {
         }
     }
 
-    block DiscreteIntegrator {
-        param initial: F64 = 0.0
-        input u: F64
-        output y: F64
-        var integral: F64 = 0.0
+    block DiscreteIntegrator<T: Real> {
+        param initial: T = 0.0
+        input u: T
+        output y: T
+        var integral: T = 0.0
         init {
             integral = initial
             y = initial
@@ -91,12 +91,12 @@ module Blocks {
         }
     }
 
-    block RateLimit {
-        param rise: F64 = 1.0
-        param fall: F64 = 1.0
-        input u: F64
-        output y: F64
-        var previous: F64 = 0.0
+    block RateLimit<T: Real> {
+        param rise: T = 1.0
+        param fall: T = 1.0
+        input u: T
+        output y: T
+        var previous: T = 0.0
         step {
             lower = previous - fall * dt
             upper = previous + rise * dt
@@ -111,14 +111,14 @@ module Blocks {
         }
     }
 
-    block PI {
-        param kp: F64
-        param ki: F64
-        param lower: F64 = 0.0
-        param upper: F64 = 1.0
-        input error: F64
-        output command: F64
-        var integral: F64 = 0.0
+    block PI<T: Real> {
+        param kp: T
+        param ki: T
+        param lower: T = 0.0
+        param upper: T = 1.0
+        input error: T
+        output command: T
+        var integral: T = 0.0
         step {
             increment = ki * dt * error
             candidate = integral + increment
@@ -144,11 +144,11 @@ module Blocks {
         }
     }
 
-    block Switch {
-        input a: F64
-        input b: F64
+    block Switch<T: Real> {
+        input a: T
+        input b: T
         input select: Bool
-        output y: F64
+        output y: T
         step {
             if select {
                 y = a

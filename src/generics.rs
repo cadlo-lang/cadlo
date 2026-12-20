@@ -3,7 +3,7 @@ use crate::syntax::{
     Binary, Block, Diagnostic, Expr, ExprKind, Function, Instance, Name, Scope, Span, Stmt,
     TypeRef, Unary,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -22,6 +22,7 @@ pub fn specialize(project: &mut Project) -> Result<(), Diagnostic> {
         }
     }
     specialize_functions(project)?;
+    apply_type_maps(project, &config);
     Ok(())
 }
 
@@ -111,6 +112,15 @@ fn specialize_scope(
             .iter()
             .map(|export| export.name.text.clone())
             .collect::<Vec<_>>();
+        let public_generics = scope
+            .blocks
+            .iter()
+            .filter(|block| {
+                !block.type_params.is_empty()
+                    && scope.public.iter().any(|name| name.text == block.name.text)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         scope.blocks.retain(|block| block.type_params.is_empty());
         for (name, mut block) in specialized {
             if let Some(export) = exported
@@ -142,6 +152,28 @@ fn specialize_scope(
             }
             scope.blocks.push(block);
         }
+        for generic in public_generics {
+            if scope
+                .blocks
+                .iter()
+                .any(|existing| existing.name.text == generic.name.text)
+            {
+                continue;
+            }
+            let args = generic
+                .type_params
+                .iter()
+                .map(|param| {
+                    TypeRef::Named(Name {
+                        text: "F64".into(),
+                        span: param.name.span,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if let Ok(block) = instantiate(&generic, &args, &generic.name.text) {
+                scope.blocks.push(block);
+            }
+        }
     }
     Ok(())
 }
@@ -158,6 +190,15 @@ fn resolve_args(
                 args.push(ty.clone());
             }
         }
+    }
+    if args.is_empty() {
+        args.resize(
+            target.type_params.len(),
+            TypeRef::Named(Name {
+                text: "F64".into(),
+                span: instance.span,
+            }),
+        );
     }
     if args.len() != target.type_params.len() {
         return Err(Diagnostic::new(
@@ -202,6 +243,7 @@ fn resolve_map(ty: TypeRef, maps: &BTreeMap<String, TypeRef>) -> TypeRef {
         ),
         TypeRef::Vector(item, size) => TypeRef::Vector(Box::new(resolve_map(*item, maps)), size),
         TypeRef::List(item) => TypeRef::List(Box::new(resolve_map(*item, maps))),
+        TypeRef::Fixed { word, frac, span } => TypeRef::Fixed { word, frac, span },
     }
 }
 
@@ -215,6 +257,17 @@ fn check_bound(bound: &str, arg: &TypeRef, span: Span) -> Result<(), Diagnostic>
     }
     match arg {
         TypeRef::Named(name) if matches!(name.text.as_str(), "F32" | "F64" | "I64") => Ok(()),
+        TypeRef::Fixed { word, frac, span } => {
+            if crate::fixed::Format::new(&word.text, *frac).is_some() {
+                Ok(())
+            } else {
+                Err(Diagnostic::new(
+                    "E0222",
+                    *span,
+                    format!("invalid fixed-point type Fixed<{}, {frac}>", word.text),
+                ))
+            }
+        }
         TypeRef::Named(name) => Err(Diagnostic::new(
             "E0222",
             name.span,
@@ -223,7 +276,7 @@ fn check_bound(bound: &str, arg: &TypeRef, span: Span) -> Result<(), Diagnostic>
         _ => Err(Diagnostic::new(
             "E0222",
             span,
-            "a Real type argument must be F32, F64, or I64",
+            "a Real type argument must be F32, F64, I64, or Fixed",
         )),
     }
 }
@@ -251,6 +304,7 @@ fn specialized_name(base: &str, args: &[TypeRef]) -> String {
 
 fn type_label(ty: &TypeRef) -> String {
     match ty {
+        TypeRef::Fixed { word, frac, .. } => format!("Fixed_{}_{frac}", word.text),
         TypeRef::Named(name) => name.text.replace('.', "_"),
         TypeRef::Apply(name, args) => {
             let mut text = name.text.replace('.', "_");
@@ -318,6 +372,7 @@ fn subst_type(ty: &mut TypeRef, map: &BTreeMap<String, TypeRef>) {
             }
         }
         TypeRef::Vector(item, _) | TypeRef::List(item) => subst_type(item, map),
+        TypeRef::Fixed { .. } => {}
     }
 }
 
@@ -377,6 +432,10 @@ fn subst_expr(expr: &mut Expr, map: &BTreeMap<String, TypeRef>) {
             }
         }
         ExprKind::After(inner) => subst_expr(inner, map),
+        ExprKind::Convert(ty, inner) => {
+            subst_type(ty, map);
+            subst_expr(inner, map);
+        }
         _ => {}
     }
 }
@@ -485,13 +544,7 @@ fn collect_function_instances(
         {
             env.insert(port.name.text.clone(), port.ty.clone());
         }
-        env.insert(
-            "dt".into(),
-            TypeRef::Named(Name {
-                text: block_real_type(&block).into(),
-                span: block.name.span,
-            }),
-        );
+        env.insert("dt".into(), block_real_type(&block));
         if let Some(init) = &block.init {
             let init = rewrite_stmts(&mut RewriteCtx { generics, created }, init, &mut env, None)?;
             if let Some(target) = scope_mut(project, file, module.as_deref())
@@ -674,6 +727,9 @@ fn rewrite_expr(
         ExprKind::After(inner) => {
             **inner = rewrite_expr(ctx, inner, env, None)?;
         }
+        ExprKind::Convert(_, inner) => {
+            **inner = rewrite_expr(ctx, inner, env, None)?;
+        }
         _ => {}
     }
     Ok(expr)
@@ -821,12 +877,13 @@ fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>) -> Option<TypeRef> {
         ExprKind::Call(name, _) if matches!(name.text.as_str(), "F32" | "F64" | "I64") => {
             Some(named(&name.text, expr.span))
         }
+        ExprKind::Convert(ty, _) => Some(ty.clone()),
         _ => None,
     }
 }
 
-fn block_real_type(block: &Block) -> &'static str {
-    let mut found = BTreeSet::new();
+fn block_real_type(block: &Block) -> TypeRef {
+    let mut found = Vec::new();
     for port in block
         .params
         .iter()
@@ -834,16 +891,18 @@ fn block_real_type(block: &Block) -> &'static str {
         .chain(&block.outputs)
         .chain(&block.vars)
     {
-        if let TypeRef::Named(name) = &port.ty {
-            if matches!(name.text.as_str(), "F32" | "F64") {
-                found.insert(name.text.as_str());
+        match &port.ty {
+            TypeRef::Named(name) if matches!(name.text.as_str(), "F32" | "F64") => {
+                found.push(port.ty.clone());
             }
+            TypeRef::Fixed { .. } => found.push(port.ty.clone()),
+            _ => {}
         }
     }
-    if found.len() == 1 && found.contains("F32") {
-        "F32"
+    if found.len() == 1 {
+        found.pop().unwrap()
     } else {
-        "F64"
+        named("F64", block.name.span)
     }
 }
 
@@ -949,13 +1008,7 @@ fn load_config_types(root: &Path) -> Result<BTreeMap<String, TypeRef>, Diagnosti
                         format!("{}: type '{name}' needs a type name", path.display()),
                     ));
                 };
-                types.insert(
-                    name.clone(),
-                    TypeRef::Named(Name {
-                        text: text.into(),
-                        span: Span { start: 0, end: 0 },
-                    }),
-                );
+                types.insert(name.clone(), parse_config_type(text));
             }
         }
     }
@@ -990,6 +1043,78 @@ fn scope_mut<'a>(project: &'a mut Project, file: usize, module: Option<&str>) ->
         }
         None => &mut project.sources[file].ast.root,
     }
+}
+
+fn apply_type_maps(project: &mut Project, config: &BTreeMap<String, TypeRef>) {
+    for file in 0..project.sources.len() {
+        apply_scope_maps(project, file, None, config);
+        let modules = project.sources[file]
+            .ast
+            .modules
+            .iter()
+            .map(|module| module.name.text.clone())
+            .collect::<Vec<_>>();
+        for module in modules {
+            apply_scope_maps(project, file, Some(module), config);
+        }
+    }
+}
+
+fn apply_scope_maps(
+    project: &mut Project,
+    file: usize,
+    module: Option<String>,
+    config: &BTreeMap<String, TypeRef>,
+) {
+    let scope = scope_mut(project, file, module.as_deref());
+    for block in &mut scope.blocks {
+        let mut maps = config.clone();
+        for (name, ty) in &block.types {
+            maps.insert(name.text.clone(), ty.clone());
+        }
+        subst_block(block, &maps);
+        for instance in &mut block.instances {
+            instance.type_args = instance
+                .type_args
+                .drain(..)
+                .map(|arg| resolve_map(arg, &maps))
+                .collect();
+        }
+    }
+    for function in &mut scope.functions {
+        let maps = config.clone();
+        for (_, ty) in &mut function.parameters {
+            subst_type(ty, &maps);
+        }
+        subst_type(&mut function.result, &maps);
+        subst_stmts(&mut function.body, &maps);
+    }
+}
+
+fn parse_config_type(text: &str) -> TypeRef {
+    let span = Span { start: 0, end: 0 };
+    let trimmed = text.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("Fixed<")
+        .and_then(|rest| rest.strip_suffix('>'))
+    {
+        if let Some((word, frac)) = inner.split_once(',') {
+            if let Ok(frac) = frac.trim().parse::<u32>() {
+                return TypeRef::Fixed {
+                    word: Name {
+                        text: word.trim().into(),
+                        span,
+                    },
+                    frac,
+                    span,
+                };
+            }
+        }
+    }
+    TypeRef::Named(Name {
+        text: trimmed.into(),
+        span,
+    })
 }
 
 fn named(text: &str, span: Span) -> TypeRef {
