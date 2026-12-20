@@ -855,7 +855,7 @@ fn hosted_math_requires_one_f64_argument() {
     let path = scratch.write("math.cadlo", source);
     let message = failure(cadlo().arg("check").arg(&path));
     assert!(
-        message.contains(":2:17: error[E0201]: expected F64, found Bool"),
+        message.contains("'sqrt' is not provided by Bool"),
         "{message}"
     );
 

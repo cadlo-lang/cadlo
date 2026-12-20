@@ -127,8 +127,16 @@ pub struct ExportBlock {
 }
 
 #[derive(Clone, Debug)]
+pub struct TypeParam {
+    pub name: Name,
+    pub bound: Name,
+}
+
+#[derive(Clone, Debug)]
 pub struct Block {
     pub name: Name,
+    pub type_params: Vec<TypeParam>,
+    pub types: Vec<(Name, TypeRef)>,
     pub params: Vec<Port>,
     pub inputs: Vec<Port>,
     pub outputs: Vec<Port>,
@@ -180,6 +188,7 @@ pub struct Port {
 pub struct Instance {
     pub name: Name,
     pub ty: Name,
+    pub type_args: Vec<TypeRef>,
     pub arguments: Vec<(Option<Name>, Expr)>,
     pub span: Span,
 }
@@ -207,6 +216,7 @@ pub struct Record {
 pub struct Function {
     pub name: Name,
     pub exported: bool,
+    pub type_params: Vec<TypeParam>,
     pub parameters: Vec<(Name, TypeRef)>,
     pub result: TypeRef,
     pub body: Vec<Stmt>,
@@ -215,6 +225,7 @@ pub struct Function {
 #[derive(Clone, Debug)]
 pub enum TypeRef {
     Named(Name),
+    Apply(Name, Vec<TypeRef>),
     Tuple(Vec<TypeRef>),
     Vector(Box<TypeRef>, usize),
     List(Box<TypeRef>),
@@ -283,6 +294,7 @@ pub enum ExprKind {
     Name(Name),
     Bool(bool),
     I64(i64),
+    F32(f32),
     F64(f64),
     String(String),
     Duration(i64),
@@ -913,9 +925,12 @@ impl<'a> Parser<'a> {
     fn block_decl(&mut self) -> Parsed<Block> {
         let start = self.take().span;
         let name = self.name()?;
+        let type_params = self.type_params()?;
         self.expect(Kind::LeftBrace, "'{' after the block name")?;
         let mut block = Block {
             name,
+            type_params,
+            types: Vec::new(),
             params: Vec::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
@@ -964,9 +979,18 @@ impl<'a> Parser<'a> {
                 block.states.push(self.state_decl()?);
             } else if self.at_name("from") {
                 block.any_transitions.push(self.any_transitions()?);
+            } else if self.at_name("types") {
+                if !block.types.is_empty() {
+                    return Err(Diagnostic::new(
+                        "E0002",
+                        self.token().span,
+                        "a block declares types once",
+                    ));
+                }
+                block.types = self.type_map()?;
             } else {
                 return Err(self.expected(
-                    "a block member (param, input, output, var, block, connect, init, step, state, or from any)",
+                    "a block member (param, input, output, var, types, block, connect, init, step, state, or from any)",
                 ));
             }
             self.lines();
@@ -1018,6 +1042,7 @@ impl<'a> Parser<'a> {
         let name = self.name()?;
         self.expect(Kind::Assign, "'=' after the instance name")?;
         let ty = self.qualified_name()?;
+        let type_args = self.type_args()?;
         self.expect(Kind::Open, "'(' after the block type")?;
         let arguments = self.list(Kind::Close, "')'", Self::argument)?;
         if self.at_name("every") {
@@ -1035,8 +1060,66 @@ impl<'a> Parser<'a> {
             },
             name,
             ty,
+            type_args,
             arguments,
         })
+    }
+
+    fn type_params(&mut self) -> Parsed<Vec<TypeParam>> {
+        if !self.eat_op(Binary::Lt) {
+            return Ok(Vec::new());
+        }
+        let mut params = Vec::new();
+        loop {
+            let name = self.name()?;
+            self.expect(Kind::Colon, "':' and a bound such as `Real`")?;
+            let bound = self.name()?;
+            params.push(TypeParam { name, bound });
+            if self.eat_op(Binary::Gt) {
+                break;
+            }
+            self.expect(Kind::Comma, "',' or '>' after a type parameter")?;
+        }
+        if params.is_empty() {
+            return Err(self.expected("a type parameter"));
+        }
+        Ok(params)
+    }
+
+    fn type_args(&mut self) -> Parsed<Vec<TypeRef>> {
+        if !self.eat_op(Binary::Lt) {
+            return Ok(Vec::new());
+        }
+        let mut args = Vec::new();
+        loop {
+            args.push(self.ty()?);
+            if self.eat_op(Binary::Gt) {
+                break;
+            }
+            self.expect(Kind::Comma, "',' or '>' after a type argument")?;
+        }
+        if args.is_empty() {
+            return Err(self.expected("a type argument"));
+        }
+        Ok(args)
+    }
+
+    fn type_map(&mut self) -> Parsed<Vec<(Name, TypeRef)>> {
+        self.take();
+        self.expect(Kind::LeftBrace, "'{' after `types`")?;
+        let mut types = Vec::new();
+        self.lines();
+        while !self.at(Kind::RightBrace) {
+            let name = self.name()?;
+            self.expect(Kind::Assign, "'=' after the type name")?;
+            let ty = self.ty()?;
+            types.push((name, ty));
+            self.line_end()?;
+            self.lines();
+        }
+        self.take();
+        self.line_end()?;
+        Ok(types)
     }
 
     fn connect(&mut self) -> Parsed<Connect> {
@@ -1251,9 +1334,14 @@ impl<'a> Parser<'a> {
                     }
                     return Ok(TypeRef::List(Box::new(item)));
                 }
-                if name.text != "Vec" || !parser.eat_op(Binary::Lt) {
+                if name.text != "Vec" || !matches!(parser.token().kind, Kind::Op(Binary::Lt)) {
+                    if matches!(parser.token().kind, Kind::Op(Binary::Lt)) {
+                        let args = parser.type_args()?;
+                        return Ok(TypeRef::Apply(name, args));
+                    }
                     return Ok(TypeRef::Named(name));
                 }
+                parser.eat_op(Binary::Lt);
                 let item = parser.ty()?;
                 parser.expect(Kind::Comma, "',' before the vector length")?;
                 let size = parser.expect(Kind::Number(""), "a positive fixed vector length")?;
@@ -1285,6 +1373,7 @@ impl<'a> Parser<'a> {
         let exported = self.eat(Kind::Export);
         self.expect(Kind::Fn, "'fn'")?;
         let name = self.name()?;
+        let type_params = self.type_params()?;
         self.expect(Kind::Open, "'('")?;
         let parameters = self.list(Kind::Close, "')'", Self::typed_name)?;
         self.expect(Kind::Arrow, "'->' and a return type")?;
@@ -1296,6 +1385,7 @@ impl<'a> Parser<'a> {
         Ok(Function {
             name,
             exported,
+            type_params,
             parameters,
             result,
             body,

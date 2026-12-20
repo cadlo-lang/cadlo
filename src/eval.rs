@@ -6,6 +6,7 @@ use crate::syntax::{Binary, Unary};
 pub enum Value {
     Bool(bool),
     I64(i64),
+    F32(f32),
     F64(f64),
     Duration(i64),
     Instant(i64),
@@ -109,6 +110,7 @@ impl Program {
         match (value, ty) {
             (Value::Bool(_), Type::Bool)
             | (Value::I64(_), Type::I64)
+            | (Value::F32(_), Type::F32)
             | (Value::F64(_), Type::F64)
             | (Value::Duration(_), Type::Duration)
             | (Value::Instant(_), Type::Instant)
@@ -229,6 +231,7 @@ impl Program {
                 .clone(),
             ExprKind::Bool(value) => Value::Bool(*value),
             ExprKind::I64(value) => Value::I64(*value),
+            ExprKind::F32(value) => Value::F32(*value),
             ExprKind::F64(value) => Value::F64(*value),
             ExprKind::Duration(value) => Value::Duration(*value),
             ExprKind::Nanoseconds(value) => match self.evaluate_expr(value, locals) {
@@ -308,11 +311,24 @@ impl Program {
                     .collect(),
             ),
             ExprKind::Math(operation, value) => {
-                Value::F64(operation.apply(self.evaluate_expr(value, locals).number()))
+                let value = self.evaluate_expr(value, locals);
+                match value {
+                    Value::F32(number) => Value::F32(operation.apply32(number)),
+                    other => Value::F64(operation.apply(other.number())),
+                }
             }
             ExprKind::ToF64(value) => {
                 Value::F64(self.evaluate_expr(value, locals).integer() as f64)
             }
+            ExprKind::ToF32(value) => {
+                Value::F32(self.evaluate_expr(value, locals).integer() as f32)
+            }
+            ExprKind::Abs(value) => match self.evaluate_expr(value, locals) {
+                Value::I64(number) => Value::I64(number.wrapping_abs()),
+                Value::F32(number) => Value::F32(number.abs()),
+                Value::F64(number) => Value::F64(number.abs()),
+                _ => unreachable!("checked abs"),
+            },
             ExprKind::Length(value) => {
                 let (Value::Vector(items) | Value::List(items)) = self.evaluate_expr(value, locals)
                 else {
@@ -336,6 +352,12 @@ impl Program {
                             unreachable!("checked Duration")
                         };
                         Value::Duration(ns.checked_neg().expect("Cadlo Duration overflow"))
+                    }
+                    Unary::Neg if matches!(value, Value::F32(_)) => {
+                        let Value::F32(number) = value else {
+                            unreachable!("checked F32")
+                        };
+                        Value::F32(-number)
                     }
                     Unary::Neg => Value::F64(-value.number()),
                 }
@@ -451,6 +473,21 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
             Binary::Eq => Value::Bool(left == right),
             Binary::Ne => Value::Bool(left != right),
             _ => unreachable!("checked Boolean comparison"),
+        };
+    }
+    if let (Value::F32(left), Value::F32(right)) = (&left, &right) {
+        return match op {
+            Binary::Eq => Value::Bool(left == right),
+            Binary::Ne => Value::Bool(left != right),
+            Binary::Lt => Value::Bool(left < right),
+            Binary::Le => Value::Bool(left <= right),
+            Binary::Gt => Value::Bool(left > right),
+            Binary::Ge => Value::Bool(left >= right),
+            Binary::Add => Value::F32(left + right),
+            Binary::Sub => Value::F32(left - right),
+            Binary::Mul => Value::F32(left * right),
+            Binary::Div => Value::F32(left / right),
+            Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
         };
     }
     let (left, right) = (left.number(), right.number());

@@ -3,6 +3,7 @@
 
 mod blocks;
 mod eval;
+mod generics;
 mod host_runtime;
 mod ir;
 mod migrate;
@@ -86,15 +87,17 @@ impl Program {
                 let table = text
                     .parse::<toml::Table>()
                     .map_err(|error| format!("{}: {error}", config.display()))?;
-                let entrypoints = table
-                    .get("entrypoints")
-                    .and_then(toml::Value::as_table)
-                    .ok_or_else(|| {
-                        format!("{}: expected an [entrypoints] table", config.display())
-                    })?;
-                program
-                    .set_entrypoints(entrypoints)
-                    .map_err(|error| format!("{}: {error}", config.display()))?;
+                if let Some(entrypoints) = table.get("entrypoints").and_then(toml::Value::as_table)
+                {
+                    program
+                        .set_entrypoints(entrypoints)
+                        .map_err(|error| format!("{}: {error}", config.display()))?;
+                } else if table.get("types").and_then(toml::Value::as_table).is_none() {
+                    return Err(format!(
+                        "{}: expected an [entrypoints] table",
+                        config.display()
+                    ));
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", config.display())),
