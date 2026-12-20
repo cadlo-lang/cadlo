@@ -162,6 +162,14 @@ pub fn serve_drive(
             ("enabled", Type::Bool),
             ("saturated", Type::Bool),
             ("speed_updated", Type::Bool),
+            (
+                "active",
+                Type::Enum(protocol_enum(
+                    program,
+                    "Active",
+                    &["Disabled", "Starting", "Running", "Fault"],
+                )?),
+            ),
         ],
     )?;
 

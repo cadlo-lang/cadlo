@@ -21,6 +21,7 @@ pub struct Source {
 #[derive(Default)]
 pub struct Project {
     pub sources: Vec<Source>,
+    pub warnings: Vec<Diagnostic>,
     files: BTreeMap<SourceKey, usize>,
     active: Vec<usize>,
 }

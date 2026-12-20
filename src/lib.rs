@@ -8,6 +8,7 @@ mod ir;
 mod migrate;
 mod project;
 mod rust_emit;
+mod states;
 mod syntax;
 mod testing;
 mod units;

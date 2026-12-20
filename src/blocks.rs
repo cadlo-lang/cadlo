@@ -72,7 +72,10 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
     let defs = collect_defs(project)?;
     let mut checked = BTreeMap::new();
     for (key, def) in &defs {
-        checked.insert(key.clone(), check_def(project, def)?);
+        let mut warnings = Vec::new();
+        let item = check_def(project, def, &mut warnings)?;
+        project.warnings.extend(warnings);
+        checked.insert(key.clone(), item);
     }
     for item in checked.values() {
         analyze_composite(project, &checked, item)?;
@@ -94,6 +97,7 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
             )
         })?;
         let period = duration_ns(&export.period)?;
+        check_nested_after(project, &checked, item, period)?;
         if file == 0 {
             trace_names = paths(project, &checked, item, "")?;
         }
@@ -161,7 +165,11 @@ fn def_key(file: usize, module: Option<&str>, name: &str) -> String {
     }
 }
 
-fn check_def(project: &Project, def: &Def) -> Result<Checked, Diagnostic> {
+fn check_def(
+    project: &Project,
+    def: &Def,
+    warnings: &mut Vec<Diagnostic>,
+) -> Result<Checked, Diagnostic> {
     let block = &def.block;
     if block.step.is_some() && !block.instances.is_empty() {
         return Err(Diagnostic::new(
@@ -170,24 +178,120 @@ fn check_def(project: &Project, def: &Def) -> Result<Checked, Diagnostic> {
             "a composite block has connections, not a step",
         ));
     }
-    if block.step.is_none() && block.instances.is_empty() {
+    crate::states::check_block(block, warnings)?;
+    if block.step.is_none() && block.instances.is_empty() && block.states.is_empty() {
         return Err(Diagnostic::new(
             "E0221",
             block.name.span,
-            "a block needs a step or inner blocks",
+            "a block needs a step, states, or inner blocks",
         ));
     }
     let params = read_ports(project, def, &block.params, true)?;
     let inputs = read_ports(project, def, &block.inputs, false)?;
-    let outputs = read_ports(project, def, &block.outputs, true)?;
-    let vars = read_ports(project, def, &block.vars, true)?;
+    let mut outputs = read_ports(project, def, &block.outputs, true)?;
+    let mut vars = read_ports(project, def, &block.vars, true)?;
+    for (name, ty) in crate::states::extra_outputs(block, block.name.span) {
+        if outputs.iter().chain(&vars).any(|port| port.name == name) {
+            return Err(Diagnostic::new(
+                "E0102",
+                block.name.span,
+                format!("'{name}' is reserved for the active state"),
+            ));
+        }
+        outputs.push(PortInfo {
+            name,
+            ty,
+            unit: None,
+            default: None,
+            span: block.name.span,
+        });
+    }
+    for (name, ty) in crate::states::extra_vars(block, block.name.span) {
+        if outputs
+            .iter()
+            .chain(&vars)
+            .chain(&inputs)
+            .chain(&params)
+            .any(|port| port.name == name)
+        {
+            return Err(Diagnostic::new(
+                "E0102",
+                block.name.span,
+                format!("'{name}' is reserved for state traces"),
+            ));
+        }
+        vars.push(PortInfo {
+            name,
+            ty,
+            unit: None,
+            default: None,
+            span: block.name.span,
+        });
+    }
     for var in &vars {
-        if var.default.is_none() && block.init.is_none() {
+        if var.default.is_none() && block.init.is_none() && block.states.is_empty() {
             return Err(Diagnostic::new(
                 "E0221",
                 var.span,
                 format!("variable '{}' needs an initial value", var.name),
             ));
+        }
+    }
+    if !block.states.is_empty() {
+        for output in &outputs {
+            let initial_entry_assigns = block
+                .states
+                .iter()
+                .find(|state| state.initial)
+                .and_then(|state| state.entry.as_ref())
+                .is_some_and(|entry| assigned_every_path(entry, &output.name));
+            if output.name != "active"
+                && output.default.is_none()
+                && block
+                    .init
+                    .as_ref()
+                    .is_none_or(|init| !assigned_every_path(init, &output.name))
+                && !initial_entry_assigns
+            {
+                return Err(Diagnostic::new(
+                    "E0221",
+                    output.span,
+                    format!(
+                        "output '{}' is read before any action assigns it and has no initial value",
+                        output.name
+                    ),
+                ));
+            }
+        }
+        for state in &block.states {
+            for body in [&state.entry, &state.during, &state.exit]
+                .into_iter()
+                .flatten()
+            {
+                reject_writes(body, &params, "parameter")?;
+                reject_writes(body, &inputs, "input")?;
+                reject_reserved(body)?;
+                reject_state_reserved(body)?;
+                check_units(body, &params, &inputs, &outputs, &vars)?;
+            }
+            for chain in &state.transitions {
+                for arm in &chain.arms {
+                    reject_writes(&arm.action, &params, "parameter")?;
+                    reject_writes(&arm.action, &inputs, "input")?;
+                    reject_reserved(&arm.action)?;
+                    reject_state_reserved(&arm.action)?;
+                    check_units(&arm.action, &params, &inputs, &outputs, &vars)?;
+                }
+            }
+        }
+        for chain in &block.any_transitions {
+            for arm in &chain.arms {
+                reject_writes(&arm.action, &params, "parameter")?;
+                reject_writes(&arm.action, &inputs, "input")?;
+                reject_reserved(&arm.action)?;
+                reject_state_reserved(&arm.action)?;
+                check_units(&arm.action, &params, &inputs, &outputs, &vars)?;
+            }
         }
     }
     if let Some(step) = &block.step {
@@ -208,11 +312,29 @@ fn check_def(project: &Project, def: &Def) -> Result<Checked, Diagnostic> {
         }
         check_units(step, &params, &inputs, &outputs, &vars)?;
     }
-    let feedthrough = block
-        .step
-        .as_ref()
-        .map(|step| feedthrough_of(step, &inputs, &outputs))
-        .unwrap_or_default();
+    let feedthrough = if let Some(step) = &block.step {
+        feedthrough_of(step, &inputs, &outputs)
+    } else if !block.states.is_empty() {
+        let mut body = Vec::new();
+        for state in &block.states {
+            body.extend(state.entry.clone().unwrap_or_default());
+            body.extend(state.during.clone().unwrap_or_default());
+            body.extend(state.exit.clone().unwrap_or_default());
+            for chain in &state.transitions {
+                for arm in &chain.arms {
+                    body.extend(arm.action.clone());
+                }
+            }
+        }
+        for chain in &block.any_transitions {
+            for arm in &chain.arms {
+                body.extend(arm.action.clone());
+            }
+        }
+        feedthrough_of(&body, &inputs, &outputs)
+    } else {
+        BTreeMap::new()
+    };
     Ok(Checked {
         def: def.clone(),
         params,
@@ -798,6 +920,20 @@ fn join(prefix: &str, name: &str) -> String {
     }
 }
 
+fn check_nested_after(
+    project: &Project,
+    checked: &BTreeMap<String, Checked>,
+    item: &Checked,
+    period_ns: i64,
+) -> Result<(), Diagnostic> {
+    crate::states::check_after_period(&item.def.block, period_ns)?;
+    for instance in &item.def.block.instances {
+        let key = resolve_block(project, &item.def, &instance.ty)?;
+        check_nested_after(project, checked, &checked[&key], period_ns)?;
+    }
+    Ok(())
+}
+
 fn emit(
     project: &mut Project,
     checked: &BTreeMap<String, Checked>,
@@ -807,8 +943,26 @@ fn emit(
     module: Option<&str>,
 ) -> Result<(), Diagnostic> {
     let span = item.def.block.name.span;
+    check_nested_after(project, checked, item, period_ns)?;
     let mut helpers = Vec::new();
     let mut seen = BTreeSet::new();
+    {
+        let scope = scope_mut(project, file, module);
+        for item_enum in crate::states::enums(&item.def.block, span) {
+            if scope
+                .enums
+                .iter()
+                .any(|existing| existing.name.text == item_enum.name.text)
+            {
+                return Err(Diagnostic::new(
+                    "E0102",
+                    span,
+                    format!("lowering a block needs a free name {}", item_enum.name.text),
+                ));
+            }
+            scope.enums.push(item_enum);
+        }
+    }
     collect_helpers(project, checked, item, &mut helpers, &mut seen)?;
     let state_fields = state_fields(project, checked, item, "")?;
     let input_fields = item
@@ -875,7 +1029,11 @@ fn emit(
     scope.functions.push(init);
     scope.functions.push(step);
     if module.is_some() {
-        for name in ["State", "Input", "init", "step"] {
+        let mut names = vec!["State", "Input", "init", "step"];
+        if !item.def.block.states.is_empty() {
+            names.extend(["Active", "Fired"]);
+        }
+        for name in names {
             if !scope.public.iter().any(|entry| entry.text == name) {
                 scope.public.push(ident(name, span));
             }
@@ -923,7 +1081,9 @@ fn collect_helpers(
     helpers: &mut Vec<Function>,
     seen: &mut BTreeSet<String>,
 ) -> Result<(), Diagnostic> {
-    if item.def.block.step.is_some() && seen.insert(helper_name(&item.def, "step")) {
+    if (item.def.block.step.is_some() || !item.def.block.states.is_empty())
+        && seen.insert(helper_name(&item.def, "step"))
+    {
         helpers.push(leaf_init(project, item)?);
         helpers.push(leaf_step(item));
     }
@@ -948,7 +1108,11 @@ fn leaf_step(item: &Checked) -> Function {
     }
     parameters.push((ident("dt", span), named("F64", span)));
     parameters.push((ident("clock", span), time_clock(span)));
-    let mut body = item.def.block.step.clone().unwrap_or_default();
+    let mut body = if item.def.block.states.is_empty() {
+        item.def.block.step.clone().unwrap_or_default()
+    } else {
+        crate::states::leaf_step(&item.def.block, span)
+    };
     strip_units_in_stmts(&mut body);
     body.push(Stmt::Return(pack_values(item, span)));
     Function {
@@ -981,6 +1145,9 @@ fn leaf_init(project: &Project, item: &Checked) -> Result<Function, Diagnostic> 
         let mut init = init.clone();
         strip_units_in_stmts(&mut init);
         body.extend(init);
+    }
+    if !item.def.block.states.is_empty() {
+        body = crate::states::leaf_init(&item.def.block, body, span);
     }
     body.push(Stmt::Return(pack_values(item, span)));
     Ok(Function {
@@ -1717,6 +1884,20 @@ fn reject_reserved(statements: &[Stmt]) -> Result<(), Diagnostic> {
                 "E0221",
                 name.span,
                 format!("'{}' is read-only", name.text),
+            ))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn reject_state_reserved(statements: &[Stmt]) -> Result<(), Diagnostic> {
+    walk_assigns(statements, &mut |name| {
+        if crate::states::reserved_name(&name.text) {
+            Err(Diagnostic::new(
+                "E0221",
+                name.span,
+                format!("'{}' is reserved for the state machine", name.text),
             ))
         } else {
             Ok(())

@@ -1,0 +1,30 @@
+block HeaterSupervisor {
+    input enable: Bool
+    input sensor_ok: Bool
+    input temperature: F64 [K]
+    output allow_heat: Bool = false
+
+    initial state Off {
+        entry { allow_heat = false }
+        if enable -> Heating
+    }
+
+    state Heating {
+        entry { allow_heat = true }
+        if not enable -> Off
+        else if temperature >= 481.15 [K] -> Holding
+        else if after 90 s -> Fault
+    }
+
+    state Holding {
+        if not enable -> Off
+    }
+
+    terminal state Fault {
+        entry { allow_heat = false }
+    }
+
+    from any if not sensor_ok or temperature > 553.15 [K] -> Fault
+}
+
+export HeaterSupervisor every 1 s

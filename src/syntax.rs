@@ -11,6 +11,7 @@ pub struct Diagnostic {
     pub code: &'static str,
     pub span: Span,
     pub message: String,
+    pub warning: bool,
 }
 
 impl Diagnostic {
@@ -19,6 +20,16 @@ impl Diagnostic {
             code,
             span,
             message: message.into(),
+            warning: false,
+        }
+    }
+
+    pub fn warning(code: &'static str, span: Span, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            span,
+            message: message.into(),
+            warning: true,
         }
     }
 
@@ -40,7 +51,8 @@ impl Diagnostic {
             .count()
             .max(1);
         format!(
-            "{path}:{line}:{column}: error[{}]: {}\n  {line_text}\n  {}{}",
+            "{path}:{line}:{column}: {}[{}]: {}\n  {line_text}\n  {}{}",
+            if self.warning { "warning" } else { "error" },
             self.code,
             self.message,
             " ".repeat(column - 1),
@@ -125,6 +137,34 @@ pub struct Block {
     pub connections: Vec<Connect>,
     pub init: Option<Vec<Stmt>>,
     pub step: Option<Vec<Stmt>>,
+    pub states: Vec<State>,
+    pub any_transitions: Vec<TransitionChain>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct State {
+    pub name: Name,
+    pub initial: bool,
+    pub terminal: bool,
+    pub entry: Option<Vec<Stmt>>,
+    pub during: Option<Vec<Stmt>>,
+    pub exit: Option<Vec<Stmt>>,
+    pub transitions: Vec<TransitionChain>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransitionChain {
+    pub arms: Vec<Transition>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Transition {
+    pub guard: Expr,
+    pub target: Name,
+    pub action: Vec<Stmt>,
     pub span: Span,
 }
 
@@ -254,6 +294,7 @@ pub enum ExprKind {
     Call(Name, Vec<(Option<Name>, Expr)>),
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
+    After(Box<Expr>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -883,6 +924,8 @@ impl<'a> Parser<'a> {
             connections: Vec::new(),
             init: None,
             step: None,
+            states: Vec::new(),
+            any_transitions: Vec::new(),
             span: start,
         };
         self.lines();
@@ -918,14 +961,12 @@ impl<'a> Parser<'a> {
                 }
                 block.step = Some(self.named_body("step")?);
             } else if self.at_name("state") || self.at_name("initial") || self.at_name("terminal") {
-                return Err(Diagnostic::new(
-                    "E0002",
-                    self.token().span,
-                    "blocks with states are not part of this slice",
-                ));
+                block.states.push(self.state_decl()?);
+            } else if self.at_name("from") {
+                block.any_transitions.push(self.any_transitions()?);
             } else {
                 return Err(self.expected(
-                    "a block member (param, input, output, var, block, connect, init, or step)",
+                    "a block member (param, input, output, var, block, connect, init, step, state, or from any)",
                 ));
             }
             self.lines();
@@ -1011,6 +1052,157 @@ impl<'a> Parser<'a> {
             },
             source,
             destination,
+        })
+    }
+
+    fn state_decl(&mut self) -> Parsed<State> {
+        let start = self.token().span;
+        let mut initial = false;
+        let mut terminal = false;
+        if self.at_name("initial") {
+            self.take();
+            initial = true;
+            if self.at_name("terminal") {
+                self.take();
+                terminal = true;
+            }
+        } else if self.at_name("terminal") {
+            self.take();
+            terminal = true;
+            if self.at_name("initial") {
+                self.take();
+                initial = true;
+            }
+        }
+        if !self.at_name("state") {
+            return Err(self.expected("`state` after `initial` or `terminal`"));
+        }
+        self.take();
+        let name = self.name()?;
+        self.expect(Kind::LeftBrace, "'{' after the state name")?;
+        let mut state = State {
+            name,
+            initial,
+            terminal,
+            entry: None,
+            during: None,
+            exit: None,
+            transitions: Vec::new(),
+            span: start,
+        };
+        self.lines();
+        while !self.at(Kind::RightBrace) {
+            if self.at_name("entry") {
+                if state.entry.is_some() {
+                    return Err(Diagnostic::new(
+                        "E0002",
+                        self.token().span,
+                        "a state declares entry once",
+                    ));
+                }
+                state.entry = Some(self.named_body("entry")?);
+            } else if self.at_name("during") {
+                if state.during.is_some() {
+                    return Err(Diagnostic::new(
+                        "E0002",
+                        self.token().span,
+                        "a state declares during once",
+                    ));
+                }
+                state.during = Some(self.named_body("during")?);
+            } else if self.at_name("exit") {
+                if state.exit.is_some() {
+                    return Err(Diagnostic::new(
+                        "E0002",
+                        self.token().span,
+                        "a state declares exit once",
+                    ));
+                }
+                state.exit = Some(self.named_body("exit")?);
+            } else if self.at(Kind::If) {
+                state.transitions.push(self.transition_chain()?);
+            } else {
+                return Err(Diagnostic::new(
+                    "E0002",
+                    self.token().span,
+                    "a state allows entry, during, exit, or a transition; put statements in `during { }`",
+                ));
+            }
+            self.lines();
+        }
+        let end = self.take().span;
+        self.line_end()?;
+        state.span.end = end.end;
+        Ok(state)
+    }
+
+    fn any_transitions(&mut self) -> Parsed<TransitionChain> {
+        let start = self.take().span;
+        if !self.at_name("any") {
+            return Err(self.expected("`any` after `from`"));
+        }
+        self.take();
+        let mut chain = self.transition_chain()?;
+        chain.span.start = start.start;
+        Ok(chain)
+    }
+
+    fn transition_chain(&mut self) -> Parsed<TransitionChain> {
+        let start = self.token().span;
+        let mut arms = vec![self.transition()?];
+        loop {
+            self.lines();
+            if !(self.at(Kind::Else)
+                && matches!(
+                    self.tokens.get(self.cursor + 1).map(|token| token.kind),
+                    Some(Kind::If)
+                ))
+            {
+                break;
+            }
+            self.take();
+            arms.push(self.transition()?);
+        }
+        let end = arms.last().map(|arm| arm.span.end).unwrap_or(start.end);
+        Ok(TransitionChain {
+            arms,
+            span: Span {
+                start: start.start,
+                end,
+            },
+        })
+    }
+
+    fn transition(&mut self) -> Parsed<Transition> {
+        let start = self.expect(Kind::If, "'if' to start a transition")?.span;
+        let guard = self.expr(0)?;
+        if self.at(Kind::LeftBrace) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "a transition is `if <guard> -> <State>`; put statements in `during { }`",
+            ));
+        }
+        self.expect(Kind::Arrow, "'->' and a target state")?;
+        let target = self.name()?;
+        let action = if self.eat(Kind::LeftBrace) {
+            let body = self.block();
+            self.expect(Kind::RightBrace, "'}' to close the transition action")?;
+            body
+        } else {
+            Vec::new()
+        };
+        if !self.at(Kind::Else) {
+            self.line_end()?;
+        }
+        Ok(Transition {
+            span: Span {
+                start: start.start,
+                end: target.span.end,
+            },
+            guard,
+            target,
+            action,
         })
     }
 
@@ -1377,8 +1569,11 @@ impl<'a> Parser<'a> {
                 };
                 continue;
             }
-            let Kind::Op(op) = self.token().kind else {
-                break;
+            let op = match self.token().kind {
+                Kind::Op(op) => op,
+                Kind::Name("or") => Binary::Or,
+                Kind::Name("and") => Binary::And,
+                _ => break,
             };
             let precedence = match op {
                 Binary::Or => 1,
@@ -1437,6 +1632,26 @@ impl<'a> Parser<'a> {
             }
             Kind::Name(_) => {
                 let name = self.name()?;
+                if name.text == "after" {
+                    let duration = self.expr(7)?;
+                    return Ok(Expr {
+                        span: Span {
+                            start: name.span.start,
+                            end: duration.span.end,
+                        },
+                        kind: ExprKind::After(Box::new(duration)),
+                    });
+                }
+                if name.text == "not" {
+                    let inner = self.expr(7)?;
+                    return Ok(Expr {
+                        span: Span {
+                            start: name.span.start,
+                            end: inner.span.end,
+                        },
+                        kind: ExprKind::Unary(Unary::Not, Box::new(inner)),
+                    });
+                }
                 if self.eat(Kind::Open) {
                     ExprKind::Call(name, self.list(Kind::Close, "')'", Self::argument)?)
                 } else {
