@@ -5,31 +5,26 @@ Cadlo is an open-source language for the control logic of embedded systems. Writ
 The name comes from **cad**ence and **lo**op, the two things every sampled controller is made of.
 
 ```text
-import std.Control
-import std.Time
+import std.Blocks
 
 module ThermalController {
     public State, Input, init, step
-    period 1 s
 
-    struct State {
-        integral: F64
+    block Controller {
+        input temperature_c: F64
+        input setpoint_c: F64
+        output heater: F64
+
+        block error = Blocks.Difference()
+        block pi = Blocks.PI(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
+
+        connect setpoint_c -> error.a
+        connect temperature_c -> error.b
+        connect error.y -> pi.error
+        connect pi.command -> heater
     }
 
-    struct Input {
-        temperature_c: F64
-        setpoint_c: F64
-    }
-
-    fn init() -> State {
-        return State(0.0)
-    }
-
-    fn step(previous: State, input: Input) -> (State, F64) {
-        config = Control.PI(0.12, 0.02, Time.seconds(PERIOD), 0.0, 1.0)
-        integral, heater = Control.pi_clamp(config, previous.integral, input.setpoint_c - input.temperature_c)
-        return (State(integral), heater)
-    }
+    export Controller every 1 s
 }
 ```
 
@@ -58,7 +53,7 @@ The [getting-started guide](docs/getting-started.md) takes about 15 minutes: wri
 
 | Command | What it does |
 | --- | --- |
-| `cadlo check FILE` | Type-check a program and its imports. Add `--controller` to check the controller subset. |
+| `cadlo check FILE` | Type-check a program and its imports. Add `--controller` to check the controller subset. Add `--block NAME` when a source exports several blocks. |
 | `cadlo test FILE` | Run the file's `test()` in the interpreter. Add `--native` to run it as generated Rust. |
 | `cadlo run FILE` | Interpret a program's `main`. |
 | `cadlo emit-rust FILE --output FILE.rs` | Generate a Rust library with the controller's `init` and `step`. |

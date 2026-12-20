@@ -235,6 +235,10 @@ impl Program {
                 Value::Duration(ns) => Value::I64(ns),
                 _ => unreachable!("checked Duration"),
             },
+            ExprKind::Instant(value) => match self.evaluate_expr(value, locals) {
+                Value::I64(ns) => Value::Instant(ns),
+                _ => unreachable!("checked I64"),
+            },
             ExprKind::String(value) => Value::String(value.clone()),
             ExprKind::Tuple(items) => Value::Tuple(
                 items

@@ -330,6 +330,7 @@ impl Emitter<'_> {
             ExprKind::F64(value) => format!("{value:?}_f64"),
             ExprKind::Duration(value) => format!("Duration({value}_i64)"),
             ExprKind::Nanoseconds(value) => format!("{}.0", self.operand(value)),
+            ExprKind::Instant(value) => format!("Instant({})", self.operand(value)),
             ExprKind::String(value) => format!("::std::string::String::from({value:?})"),
             ExprKind::Tuple(items) => tuple(items.iter().map(|item| self.expr(item)).collect()),
             ExprKind::Vector(items) => {

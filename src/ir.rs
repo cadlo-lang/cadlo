@@ -26,6 +26,14 @@ pub struct Program {
     pub(crate) uses_host_math: bool,
     pub(crate) uses_host_runtime: bool,
     pub(crate) period_ns: Option<i64>,
+    pub(crate) trace_names: Vec<String>,
+}
+
+impl Program {
+    /// Port and variable paths of the lowered top-level block.
+    pub fn trace_names(&self) -> &[String] {
+        &self.trace_names
+    }
 }
 
 pub struct Enum {
@@ -90,6 +98,7 @@ pub enum ExprKind {
     F64(f64),
     Duration(i64),
     Nanoseconds(Box<Expr>),
+    Instant(Box<Expr>),
     String(String),
     Tuple(Vec<Expr>),
     Vector(Vec<Expr>),
@@ -618,7 +627,12 @@ fn display_name(name: &str) -> &str {
     name.split_once(':').map_or(name, |(_, local)| local)
 }
 
-pub fn check(project: &Project, controller_profile: bool) -> Result<Program, Diagnostic> {
+pub fn check(
+    project: &mut Project,
+    controller_profile: bool,
+    block: Option<&str>,
+) -> Result<Program, Diagnostic> {
+    let lowered = crate::blocks::lower(project, block)?;
     let mut program = Program {
         records: Vec::new(),
         enums: Vec::new(),
@@ -627,6 +641,7 @@ pub fn check(project: &Project, controller_profile: bool) -> Result<Program, Dia
         uses_host_math: false,
         uses_host_runtime: false,
         period_ns: None,
+        trace_names: lowered.trace_names,
     };
 
     let mut scopes = Scopes::new();
@@ -751,6 +766,13 @@ pub fn check(project: &Project, controller_profile: bool) -> Result<Program, Dia
             functions.push((namespace, function));
         }
         for name in &source.public {
+            if source
+                .blocks
+                .iter()
+                .any(|block| block.name.text == name.text)
+            {
+                continue;
+            }
             let entry = scope.get_mut(name.text.as_str()).ok_or_else(|| {
                 Diagnostic::new(
                     "E0101",
@@ -1386,6 +1408,7 @@ impl Checker<'_> {
             E::I64(value) => (ExprKind::I64(*value), Type::I64),
             E::F64(value) => (ExprKind::F64(*value), Type::F64),
             E::Duration(value) => (ExprKind::Duration(*value), Type::Duration),
+            E::Unit(inner, _) => return self.check_expr(inner, initialized),
             E::String(value) => {
                 self.uses_host_runtime = true;
                 (ExprKind::String(value.clone()), Type::String)
@@ -1685,6 +1708,18 @@ impl Checker<'_> {
                 let value = self.expr(value, initialized)?;
                 self.require(value.span, &Type::Duration, &value.ty)?;
                 return Ok((ExprKind::Nanoseconds(Box::new(value)), Type::I64));
+            }
+            if name.text == "instant" {
+                let [(_, value)] = arguments else {
+                    return Err(Diagnostic::new(
+                        "E0206",
+                        name.span,
+                        "instant expects one argument",
+                    ));
+                };
+                let value = self.expr(value, initialized)?;
+                self.require(value.span, &Type::I64, &value.ty)?;
+                return Ok((ExprKind::Instant(Box::new(value)), Type::Instant));
             }
             if name.text == "length" {
                 let [(_, value)] = arguments else {

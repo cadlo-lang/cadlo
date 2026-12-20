@@ -1,26 +1,21 @@
-import std.Control
-import std.Time
+import std.Blocks
 
 module ThermalController {
     public State, Input, init, step
-    period 1 s
 
-    struct State {
-        integral: F64
+    block Controller {
+        input temperature_c: F64
+        input setpoint_c: F64
+        output heater: F64
+
+        block error = Blocks.Difference()
+        block pi = Blocks.PI(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
+
+        connect setpoint_c -> error.a
+        connect temperature_c -> error.b
+        connect error.y -> pi.error
+        connect pi.command -> heater
     }
 
-    struct Input {
-        temperature_c: F64
-        setpoint_c: F64
-    }
-
-    fn init() -> State {
-        return State(0.0)
-    }
-
-    fn step(previous: State, input: Input) -> (State, F64) {
-        config = Control.PI(0.12, 0.02, Time.seconds(PERIOD), 0.0, 1.0)
-        integral, heater = Control.pi_clamp(config, previous.integral, input.setpoint_c - input.temperature_c)
-        return (State(integral), heater)
-    }
+    export Controller every 1 s
 }

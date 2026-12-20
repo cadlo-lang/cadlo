@@ -1,7 +1,6 @@
 import std.Math
 import std.Time
 
-period 100 us
 const SPEED_PERIOD_TICKS = 10
 const SPEED_RAMP_STEP_RPM = 1.5
 const STARTUP_TIMEOUT_TICKS = 5000
@@ -256,7 +255,7 @@ struct DriveStatus {
     speed_updated: Bool
 }
 
-fn drive_init() -> DriveState {
+fn initial_drive() -> DriveState {
     return DriveState(
         mode = DriveMode.Disabled, fault = DriveFault.Clear, start_tick = 0, last_tick = -1,
         hall = Hall.init(),
@@ -277,7 +276,7 @@ fn stopped_status(state: DriveState) -> DriveStatus {
 }
 
 fn drive_fault(reason: DriveFault) -> (DriveState, DriveStatus) {
-    failed = update(drive_init(), mode = DriveMode.Fault, fault = reason)
+    failed = update(initial_drive(), mode = DriveMode.Fault, fault = reason)
     return (failed, stopped_status(failed))
 }
 
@@ -324,16 +323,16 @@ fn update_speed(previous: SpeedState, tick: I64, target_rpm: F64, measurement: F
                       q_reference = Math.clamp(p + integral, 0.0, 3.0), measured_rpm = measurement)
 }
 
-fn drive_step(previous: DriveState, input: DriveInput, clock: Time.Clock) -> (DriveState, DriveStatus) {
-    if input.reset {
-        disabled = drive_init()
+fn drive_advance(previous: DriveState, sample: DriveInput, clock: Time.Clock) -> (DriveState, DriveStatus) {
+    if sample.reset {
+        disabled = initial_drive()
         return (disabled, stopped_status(disabled))
     }
     mode = previous.mode
     start_tick = previous.start_tick
     match previous.mode {
         DriveMode.Disabled => {
-            if !input.start {
+            if !sample.start {
                 return (previous, stopped_status(previous))
             }
             mode = DriveMode.Starting
@@ -353,10 +352,10 @@ fn drive_step(previous: DriveState, input: DriveInput, clock: Time.Clock) -> (Dr
             return (previous, stopped_status(previous))
         }
     }
-    if !input.currents_valid {
+    if !sample.currents_valid {
         return drive_fault(DriveFault.InvalidCurrent)
     }
-    hall_sample = Hall.Sample(tick = clock.tick, code = input.hall_code, reset = false)
+    hall_sample = Hall.Sample(tick = clock.tick, code = sample.hall_code, reset = false)
     hall = Hall.step(previous.hall, hall_sample)
     if hall.state.fault != DriveFault.Clear {
         return drive_fault(hall.state.fault)
@@ -393,13 +392,13 @@ fn drive_step(previous: DriveState, input: DriveInput, clock: Time.Clock) -> (Dr
         }
     } else if clock.tick >= old_speed.next_tick {
         # This tick's current loop consumes the previously published reference.
-        speed = update_speed(old_speed, clock.tick, input.target_rpm, rpm)
+        speed = update_speed(old_speed, clock.tick, sample.target_rpm, rpm)
         updated = true
     }
 
     current_input = CurrentInput(
-        i_a = input.i_a,
-        i_b = input.i_b,
+        i_a = sample.i_a,
+        i_b = sample.i_b,
         angle_rad = angle,
         target_d = 0.0,
         target_q = applied_q,
@@ -418,3 +417,83 @@ fn drive_step(previous: DriveState, input: DriveInput, clock: Time.Clock) -> (Dr
     )
     return (next, status)
 }
+
+block Drive {
+    input hall_code: I64
+    input start: Bool
+    input reset: Bool
+    input currents_valid: Bool
+    input i_a: F64
+    input i_b: F64
+    input target_rpm: F64
+
+    output mode: DriveMode
+    output fault: DriveFault
+    output angle_rad: F64
+    output measured_rpm: F64
+    output ramp_rpm: F64
+    output q_reference: F64
+    output applied_q: F64
+    output speed_integral: F64
+    output integral_d: F64
+    output integral_q: F64
+    output v_alpha: F64
+    output v_beta: F64
+    output enabled: Bool
+    output saturated: Bool
+    output speed_updated: Bool
+
+    var drive: DriveState
+
+    init {
+        drive = initial_drive()
+        stopped = stopped_status(drive)
+        mode = stopped.mode
+        fault = stopped.fault
+        angle_rad = stopped.angle_rad
+        measured_rpm = stopped.measured_rpm
+        ramp_rpm = stopped.ramp_rpm
+        q_reference = stopped.q_reference
+        applied_q = stopped.applied_q
+        speed_integral = stopped.speed_integral
+        integral_d = stopped.integral_d
+        integral_q = stopped.integral_q
+        v_alpha = stopped.v_alpha
+        v_beta = stopped.v_beta
+        enabled = stopped.enabled
+        saturated = stopped.saturated
+        speed_updated = stopped.speed_updated
+    }
+
+    step {
+        sample = DriveInput(
+            hall_code = hall_code,
+            start = start,
+            reset = reset,
+            currents_valid = currents_valid,
+            i_a = i_a,
+            i_b = i_b,
+            target_rpm = target_rpm
+        )
+        next, status = drive_advance(drive, sample, clock)
+        drive = next
+        mode = status.mode
+        fault = status.fault
+        angle_rad = status.angle_rad
+        measured_rpm = status.measured_rpm
+        ramp_rpm = status.ramp_rpm
+        q_reference = status.q_reference
+        applied_q = status.applied_q
+        speed_integral = status.speed_integral
+        integral_d = status.integral_d
+        integral_q = status.integral_q
+        v_alpha = status.v_alpha
+        v_beta = status.v_beta
+        enabled = status.enabled
+        saturated = status.saturated
+        speed_updated = status.speed_updated
+    }
+}
+
+export Drive every 100 us
+

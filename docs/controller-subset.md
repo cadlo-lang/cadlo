@@ -4,17 +4,17 @@ A Cadlo controller has one periodic step. The runner initializes it, samples inp
 
 ```text
 cadlo check examples/thermal/control.cadlo --controller
-cadlo check examples/bldc/current_control.cadlo --controller drive_init drive_step
+cadlo check examples/bldc/current_control.cadlo --controller
 ```
 
-By default the check uses the exported `init` and `step` entry points. Pass two names after `--controller` to select another pair of exports. Export a function using `export fn` or name it in the source file's [host configuration](language.md#host-entry-points).
+A block controller is declared with `export Name every <period>`. The compiler lowers that block to `init` and `step`. When a source exports several blocks, pass `--block` to pick one. A function controller still uses `period` and `export fn`. Pass two names after `--controller` to select another pair of exports, or name them in the source file's [host configuration](language.md#host-entry-points).
 
 ## Interface and data
 
-- A controller declares its sample period once, as in `period 1 s` or `period 100 us`. The declaration injects the constant `PERIOD`. `cadlo check --controller` rejects a controller that omits it.
-- `init() -> State` creates the initial state.
-- `step(previous: State, input: Input) -> (State, Output)` takes the state and a sampled input value. The first result has the same type as the initial state. The runner retains it for the next tick.
-- A controller that needs time takes an optional third argument: `step(previous: State, input: Input, clock: Time.Clock) -> (State, Output)`. `clock.tick` is the sample number, `clock.now` is `tick * PERIOD`, and `clock.elapsed_ticks` is 1 unless the runner skipped samples.
+- A block controller declares its base period with `export Name every 1 s` or `export Name every 100 us`. A function controller declares `period 1 s`. Either form injects the constant `PERIOD`. `cadlo check --controller` rejects a controller that omits it.
+- `init() -> State` creates the initial state. For a block, `State` holds the block variables, outputs, and nested instance state.
+- `step(previous: State, input: Input) -> (State, Output)` takes the state and a sampled input value. The first result has the same type as the initial state. The runner retains it for the next tick. A single-output block returns that output value; several outputs become an `Output` record.
+- A lowered block step takes `clock` as a third argument: `step(previous: State, input: Input, clock: Time.Clock) -> (State, Output)`. A function controller may take the same optional clock. `clock.tick` is the sample number, `clock.now` is `tick * PERIOD`, and `clock.elapsed_ticks` is 1 unless the runner skipped samples. Inside a block `step`, `dt` is the period in seconds.
 - State, input, and output can use `Bool`, `I64`, `F64`, structs, tagged enums with fixed-size payloads, tuples, and fixed-size vectors such as `Vec<F64, 3>`. The same type rules apply to helper functions and local values.
 - Use typed-by-value inputs for quantities supplied by the runner, such as setpoints and tunable gains. For settings fixed in the source, use scalar `const` declarations. For several tunable values, group them in a record within the input. The runner can supply the same record on every step until a setting changes. The v1 initializer takes no arguments.
 - Numerical operations include `std.Math`. Some operations, including `sin`, `cos`, and `sqrt`, currently require hosted math in generated Rust. Use `cadlo check <source> --no-std` separately to check whether the entire source can be emitted for the current bare-metal Rust target.

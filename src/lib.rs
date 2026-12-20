@@ -1,6 +1,7 @@
 //! Load, check, interpret, and generate Rust from Cadlo source.
 #![forbid(unsafe_code)]
 
+mod blocks;
 mod eval;
 mod host_runtime;
 mod ir;
@@ -9,6 +10,7 @@ mod project;
 mod rust_emit;
 mod syntax;
 mod testing;
+mod units;
 
 pub use eval::Value;
 pub use host_runtime::CsvTable;
@@ -23,12 +25,22 @@ use std::path::Path;
 impl Program {
     /// Resolve imports, type-check the source, and load its host entry points.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
-        Self::compile(path.as_ref(), None)
+        Self::compile(path.as_ref(), None, None)
     }
 
     /// Load a program and check two exported entry points as a v1 controller.
     pub fn load_controller(path: impl AsRef<Path>, init: &str, step: &str) -> Result<Self, String> {
-        Self::compile(path.as_ref(), Some((init, step)))
+        Self::compile(path.as_ref(), Some((init, step)), None)
+    }
+
+    /// Load a program, optionally selecting one exported block.
+    pub fn load_controller_block(
+        path: impl AsRef<Path>,
+        init: &str,
+        step: &str,
+        block: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::compile(path.as_ref(), Some((init, step)), block)
     }
 
     /// Generate Rust for the checked program and its exported entry points.
@@ -59,10 +71,14 @@ impl Program {
         Ok(self.emit_rust())
     }
 
-    fn compile(path: &Path, controller: Option<(&str, &str)>) -> Result<Self, String> {
-        let project = project::Project::load(path)?;
-        let mut program =
-            ir::check(&project, controller.is_some()).map_err(|error| project.render(error))?;
+    fn compile(
+        path: &Path,
+        controller: Option<(&str, &str)>,
+        block: Option<&str>,
+    ) -> Result<Self, String> {
+        let mut project = project::Project::load(path)?;
+        let mut program = ir::check(&mut project, controller.is_some(), block)
+            .map_err(|error| project.render(error))?;
         let config = path.with_extension("host.toml");
         match fs::read_to_string(&config) {
             Ok(text) => {

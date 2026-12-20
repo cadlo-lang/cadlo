@@ -1,6 +1,6 @@
 # Fixed-speed BLDC control with Hall feedback
 
-The [Cadlo controller](current_control.cadlo) and [Julia reference](reference.jl) implement the field-oriented current step and the Hall angle estimator. The current-step vectors isolate the current loop with a supplied angle. The closed-loop exercise from the [pilot proposal](../../docs/pilot.md) derives that angle from Hall codes.
+The [Cadlo controller](current_control.cadlo) and [Julia reference](reference.jl) implement the field-oriented current step and the Hall angle estimator. The drive is a `Drive` block exported at 100 µs; helper functions still compute the current, Hall, and speed updates. The current-step vectors isolate the current loop with a supplied angle. The closed-loop exercise from the [pilot proposal](../../docs/pilot.md) derives that angle from Hall codes.
 
 [The host configuration](current_control.host.toml) selects the functions used by the replay CLI and generated Rust worker. Open any recorded run with `cadlo plot trace.csv`. The [trace viewer guide](../../docs/plotting.md) shows how to select channels and export a figure.
 

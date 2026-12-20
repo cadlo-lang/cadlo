@@ -7,7 +7,7 @@ init = "drive_init"
 step = "drive_step"
 
 [clock]
-# The controller source declares `period 100 us`.
+# The controller source declares `export Drive every 100 us`.
 steps = 25000
 
 [plant]

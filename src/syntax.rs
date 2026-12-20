@@ -1,6 +1,6 @@
 use std::mem::discriminant;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -55,6 +55,13 @@ pub struct Name {
     pub span: Span,
 }
 
+/// A physical unit written in brackets, such as `[K]` or `[W/K]`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnitAnn {
+    pub text: String,
+    pub span: Span,
+}
+
 impl Name {
     fn append(&mut self, segment: &Self) {
         self.text.push('.');
@@ -63,54 +70,100 @@ impl Name {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct File {
     pub root: Scope,
     pub modules: Vec<Module>,
     pub imports: Vec<Import>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Import {
     pub package: Option<Name>,
     pub module: Name,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Module {
     pub name: Name,
     pub scope: Scope,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Scope {
     pub records: Vec<Record>,
     pub enums: Vec<Enum>,
     pub constants: Vec<(Name, Expr)>,
     pub functions: Vec<Function>,
+    pub blocks: Vec<Block>,
+    pub exports: Vec<ExportBlock>,
     pub public: Vec<Name>,
     pub period: Option<Period>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Period {
     pub span: Span,
     pub value: Expr,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
+pub struct ExportBlock {
+    pub name: Name,
+    pub period: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub name: Name,
+    pub params: Vec<Port>,
+    pub inputs: Vec<Port>,
+    pub outputs: Vec<Port>,
+    pub vars: Vec<Port>,
+    pub instances: Vec<Instance>,
+    pub connections: Vec<Connect>,
+    pub init: Option<Vec<Stmt>>,
+    pub step: Option<Vec<Stmt>>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Port {
+    pub name: Name,
+    pub ty: TypeRef,
+    pub unit: Option<UnitAnn>,
+    pub default: Option<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Instance {
+    pub name: Name,
+    pub ty: Name,
+    pub arguments: Vec<(Option<Name>, Expr)>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Connect {
+    pub source: Name,
+    pub destination: Name,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
 pub struct Enum {
     pub name: Name,
     pub variants: Vec<(Name, Vec<TypeRef>)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Record {
     pub name: Name,
     pub fields: Vec<(Name, TypeRef)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Function {
     pub name: Name,
     pub exported: bool,
@@ -119,7 +172,7 @@ pub struct Function {
     pub body: Vec<Stmt>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum TypeRef {
     Named(Name),
     Tuple(Vec<TypeRef>),
@@ -127,7 +180,7 @@ pub enum TypeRef {
     List(Box<TypeRef>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Stmt {
     Assign(Vec<Name>, Expr),
     Evaluate(Expr),
@@ -148,7 +201,7 @@ pub enum Stmt {
     Return(Expr),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MatchArm {
     pub ty: Name,
     pub variant: Name,
@@ -156,7 +209,7 @@ pub struct MatchArm {
     pub body: Vec<Stmt>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
@@ -166,6 +219,9 @@ impl Expr {
     pub fn path(&self) -> Option<Name> {
         let mut parts = Vec::new();
         let mut value = self;
+        while let ExprKind::Unit(inner, _) = &value.kind {
+            value = inner;
+        }
         while let ExprKind::Field(base, name) = &value.kind {
             parts.push(name.text.as_str());
             value = base;
@@ -182,7 +238,7 @@ impl Expr {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ExprKind {
     Name(Name),
     Bool(bool),
@@ -190,6 +246,7 @@ pub enum ExprKind {
     F64(f64),
     String(String),
     Duration(i64),
+    Unit(Box<Expr>, UnitAnn),
     Tuple(Vec<Expr>),
     Vector(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
@@ -242,6 +299,8 @@ pub(crate) enum Kind<'a> {
     Const,
     Period,
     Export,
+    Block,
+    Connect,
     Fn,
     Function,
     Return,
@@ -316,6 +375,8 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     "const" => Kind::Const,
                     "period" => Kind::Period,
                     "export" => Kind::Export,
+                    "block" => Kind::Block,
+                    "connect" => Kind::Connect,
                     "fn" => Kind::Fn,
                     "function" => Kind::Function,
                     "return" => Kind::Return,
@@ -623,14 +684,19 @@ impl<'a> Parser<'a> {
                         Ok(())
                     }
                 })
+            } else if self.at(Kind::Block) {
+                self.block_decl().map(|block| scope.blocks.push(block))
+            } else if self.at(Kind::Export) && !self.at_export_fn() {
+                self.export_block().map(|export| scope.exports.push(export))
             } else if self.at(Kind::Export) || self.at(Kind::Fn) {
                 self.function()
                     .map(|function| scope.functions.push(function))
             } else if file.is_none() && self.eat(Kind::Public) {
                 self.public_names().map(|names| scope.public.extend(names))
             } else {
-                Err(self
-                    .expected("a declaration (import, module, struct, enum, const, period, or fn)"))
+                Err(self.expected(
+                    "a declaration (import, module, struct, enum, const, period, block, export, or fn)",
+                ))
             };
             if let Err(error) = declaration {
                 self.diagnostics.push(error);
@@ -695,6 +761,7 @@ impl<'a> Parser<'a> {
             Kind::Enum,
             Kind::Const,
             Kind::Period,
+            Kind::Block,
             Kind::Fn,
             Kind::Export,
         ]
@@ -770,6 +837,215 @@ impl<'a> Parser<'a> {
         let name = self.name()?;
         self.expect(Kind::Colon, "':' and a type")?;
         Ok((name, self.ty()?))
+    }
+
+    fn at_export_fn(&self) -> bool {
+        matches!(
+            self.tokens.get(self.cursor + 1).map(|token| token.kind),
+            Some(Kind::Fn)
+        )
+    }
+
+    fn export_block(&mut self) -> Parsed<ExportBlock> {
+        let start = self.take().span;
+        let name = self.name()?;
+        let every = self.name()?;
+        if every.text != "every" {
+            return Err(Diagnostic::new(
+                "E0002",
+                every.span,
+                "expected `every` and a duration, such as `export HotendController every 50 ms`",
+            ));
+        }
+        let period = self.expr(0)?;
+        self.line_end()?;
+        Ok(ExportBlock {
+            span: Span {
+                start: start.start,
+                end: period.span.end,
+            },
+            name,
+            period,
+        })
+    }
+
+    fn block_decl(&mut self) -> Parsed<Block> {
+        let start = self.take().span;
+        let name = self.name()?;
+        self.expect(Kind::LeftBrace, "'{' after the block name")?;
+        let mut block = Block {
+            name,
+            params: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            vars: Vec::new(),
+            instances: Vec::new(),
+            connections: Vec::new(),
+            init: None,
+            step: None,
+            span: start,
+        };
+        self.lines();
+        while !self.at(Kind::RightBrace) {
+            if self.at_name("param") {
+                block.params.push(self.port(true)?);
+            } else if self.at_name("input") {
+                block.inputs.push(self.port(false)?);
+            } else if self.at_name("output") {
+                block.outputs.push(self.port(true)?);
+            } else if self.at_name("var") {
+                block.vars.push(self.port(true)?);
+            } else if self.at(Kind::Block) {
+                block.instances.push(self.instance()?);
+            } else if self.at(Kind::Connect) {
+                block.connections.push(self.connect()?);
+            } else if self.at_name("init") {
+                if block.init.is_some() {
+                    return Err(Diagnostic::new(
+                        "E0002",
+                        self.token().span,
+                        "a block declares init once",
+                    ));
+                }
+                block.init = Some(self.named_body("init")?);
+            } else if self.at_name("step") {
+                if block.step.is_some() {
+                    return Err(Diagnostic::new(
+                        "E0002",
+                        self.token().span,
+                        "a block declares step once",
+                    ));
+                }
+                block.step = Some(self.named_body("step")?);
+            } else if self.at_name("state") || self.at_name("initial") || self.at_name("terminal") {
+                return Err(Diagnostic::new(
+                    "E0002",
+                    self.token().span,
+                    "blocks with states are not part of this slice",
+                ));
+            } else {
+                return Err(self.expected(
+                    "a block member (param, input, output, var, block, connect, init, or step)",
+                ));
+            }
+            self.lines();
+        }
+        let end = self.take().span;
+        self.line_end()?;
+        block.span.end = end.end;
+        Ok(block)
+    }
+
+    fn at_name(&self, text: &str) -> bool {
+        matches!(self.token().kind, Kind::Name(name) if name == text)
+    }
+
+    fn named_body(&mut self, keyword: &str) -> Parsed<Vec<Stmt>> {
+        let name = self.name()?;
+        if name.text != keyword {
+            return Err(self.expected(keyword));
+        }
+        self.expect(Kind::LeftBrace, &format!("'{{' to open {keyword}"))?;
+        let body = self.block();
+        self.expect(Kind::RightBrace, &format!("'}}' to close {keyword}"))?;
+        self.line_end()?;
+        Ok(body)
+    }
+
+    fn port(&mut self, allow_default: bool) -> Parsed<Port> {
+        self.take();
+        let name = self.name()?;
+        self.expect(Kind::Colon, "':' and a type")?;
+        let ty = self.ty()?;
+        let unit = self.unit_ann()?;
+        let default = if allow_default && self.eat(Kind::Assign) {
+            Some(self.expr(0)?)
+        } else {
+            None
+        };
+        self.line_end()?;
+        Ok(Port {
+            name,
+            ty,
+            unit,
+            default,
+        })
+    }
+
+    fn instance(&mut self) -> Parsed<Instance> {
+        let start = self.take().span;
+        let name = self.name()?;
+        self.expect(Kind::Assign, "'=' after the instance name")?;
+        let ty = self.qualified_name()?;
+        self.expect(Kind::Open, "'(' after the block type")?;
+        let arguments = self.list(Kind::Close, "')'", Self::argument)?;
+        if self.at_name("every") {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "instances at other rates come with multi-rate entry points",
+            ));
+        }
+        self.line_end()?;
+        Ok(Instance {
+            span: Span {
+                start: start.start,
+                end: self.tokens[self.cursor.saturating_sub(1)].span.end,
+            },
+            name,
+            ty,
+            arguments,
+        })
+    }
+
+    fn connect(&mut self) -> Parsed<Connect> {
+        let start = self.take().span;
+        let source = self.qualified_name()?;
+        self.expect(Kind::Arrow, "'->' between connected ports")?;
+        let destination = self.qualified_name()?;
+        self.line_end()?;
+        Ok(Connect {
+            span: Span {
+                start: start.start,
+                end: destination.span.end,
+            },
+            source,
+            destination,
+        })
+    }
+
+    fn unit_ann(&mut self) -> Parsed<Option<UnitAnn>> {
+        if !self.at(Kind::LeftBracket) {
+            return Ok(None);
+        }
+        if !matches!(
+            self.tokens.get(self.cursor + 1).map(|token| token.kind),
+            Some(Kind::Name(_))
+        ) {
+            return Ok(None);
+        }
+        let start = self.take().span;
+        let mut text = String::new();
+        loop {
+            let name = self.name()?;
+            text.push_str(&name.text);
+            if self.eat(Kind::RightBracket) {
+                return Ok(Some(UnitAnn {
+                    text,
+                    span: Span {
+                        start: start.start,
+                        end: self.tokens[self.cursor - 1].span.end,
+                    },
+                }));
+            }
+            if self.eat_op(Binary::Div) {
+                text.push('/');
+            } else if self.eat_op(Binary::Mul) {
+                text.push('*');
+            } else {
+                return Err(self.expected("']', '/', or '*' in a unit"));
+            }
+        }
     }
 
     fn ty(&mut self) -> Parsed<TypeRef> {
@@ -1068,6 +1344,27 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.eat(Kind::LeftBracket) {
+                if matches!(
+                    left.kind,
+                    ExprKind::I64(_)
+                        | ExprKind::F64(_)
+                        | ExprKind::Duration(_)
+                        | ExprKind::Unit(_, _)
+                ) && matches!(self.token().kind, Kind::Name(_))
+                {
+                    self.cursor -= 1;
+                    if let Some(unit) = self.unit_ann()? {
+                        let span = Span {
+                            start: left.span.start,
+                            end: unit.span.end,
+                        };
+                        left = Expr {
+                            kind: ExprKind::Unit(Box::new(left), unit),
+                            span,
+                        };
+                        continue;
+                    }
+                }
                 let index = self.expr(0)?;
                 let close = self.expect(Kind::RightBracket, "']' after the index")?;
                 let span = Span {

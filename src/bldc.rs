@@ -122,13 +122,14 @@ pub fn serve_drive(
     }
     if program.period().is_none() {
         return Err(
-            "drive controller requires a period declaration, such as `period 100 us`".into(),
+            "drive controller requires a period declaration, such as `export Drive every 100 us`"
+                .into(),
         );
     }
     check_fields(
         program,
         request,
-        "DriveInput",
+        "Input",
         [
             ("hall_code", Type::I64),
             ("start", Type::Bool),
@@ -144,7 +145,7 @@ pub fn serve_drive(
     check_fields(
         program,
         status,
-        "DriveStatus",
+        "Output",
         [
             ("mode", Type::Enum(mode_enum)),
             ("fault", Type::Enum(fault_enum)),

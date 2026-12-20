@@ -13,11 +13,11 @@ fn main() -> Result<(), String> {
     let output = std::io::stdout().lock();
     let mode = std::env::args().nth(1);
     if mode.as_deref() == Some("--drive") {
-        let mut state = cadlo_generated_current::drive_init();
+        let mut state = cadlo_generated_current::r#init();
         drive_io::serve(input, output, |sample| {
-            let (next, status) = cadlo_generated_current::drive_step(
+            let (next, status) = cadlo_generated_current::step(
                 state,
-                cadlo_generated_current::DriveInput {
+                cadlo_generated_current::Input {
                     hall_code: sample.hall_code,
                     start: sample.start,
                     reset: sample.reset,

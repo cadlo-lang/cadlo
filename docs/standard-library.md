@@ -34,7 +34,11 @@ Bundle a small [trace plotting tool](plotting.md) with the desktop distribution.
 
 Ship the standard library source with the toolchain and record its version as part of the toolchain identity. Use the [package manager](packages.md) for libraries that can evolve independently, including libraries backed by Rust. Start the pilot's motor-specific Hall estimator in the application and use generic control routines from the library as they become available.
 
-## Control blocks
+## Standard blocks
+
+[`std.Blocks`](../stdlib/Blocks.cadlo) ships the first composite-block library. Import it with `import std.Blocks`. The blocks are `Constant`, `Gain`, `Sum`, `Difference`, `Product`, `Saturate`, `UnitDelay`, `DiscreteIntegrator`, `RateLimit`, `Switch`, and `PI`. A single input is `u`, two inputs are `a` and `b`, and the output is `y`, except `PI`, which takes `error` and produces `command`. Instantiation uses named parameters, such as `Blocks.Gain(k = 2.0)`. Ports take their unit from the connection.
+
+## Control functions
 
 `std.Control` provides scalar building blocks with explicit state. For a PI step, supply `Control.PI(kp, ki, dt, lower, upper)`, the previous integral contribution and the current error. Both PI variants return the next integral followed by the applied output. Conditional integration holds the integral when the proposed output clips and the increment would drive it farther into saturation; the applied output then uses the held integral. Back-calculation adds `tracking_gain * dt * (applied - requested)` to the candidate integral.
 

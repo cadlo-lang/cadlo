@@ -36,6 +36,44 @@ impl Project {
         Ok(project)
     }
 
+    pub fn ensure_std_time(&mut self) -> Result<(), String> {
+        let time = self.load_source(
+            SourceKey::Bundled(include_str!("../stdlib/Time.cadlo")),
+            "std.Time".into(),
+        )?;
+        for source in &mut self.sources {
+            let has_blocks = !source.ast.root.blocks.is_empty()
+                || source
+                    .ast
+                    .modules
+                    .iter()
+                    .any(|module| !module.scope.blocks.is_empty());
+            if !has_blocks {
+                continue;
+            }
+            if source
+                .ast
+                .imports
+                .iter()
+                .any(|import| import.module.text == "Time")
+            {
+                continue;
+            }
+            source.ast.imports.push(syntax::Import {
+                package: Some(syntax::Name {
+                    text: "std".into(),
+                    span: syntax::Span { start: 0, end: 0 },
+                }),
+                module: syntax::Name {
+                    text: "Time".into(),
+                    span: syntax::Span { start: 0, end: 0 },
+                },
+            });
+            source.imports.push(time);
+        }
+        Ok(())
+    }
+
     pub fn render(&self, diagnostic: Diagnostic) -> String {
         let index = self
             .sources
@@ -141,6 +179,7 @@ fn resolve_import(owner: &SourceKey, import: &Import) -> Result<(SourceKey, Stri
             "Io" => include_str!("../stdlib/Io.cadlo"),
             "Test" => include_str!("../stdlib/Test.cadlo"),
             "Time" => include_str!("../stdlib/Time.cadlo"),
+            "Blocks" => include_str!("../stdlib/Blocks.cadlo"),
             _ => return Err(format!("unknown standard-library module 'std.{module}'")),
         };
         return Ok((SourceKey::Bundled(text), format!("std.{module}")));

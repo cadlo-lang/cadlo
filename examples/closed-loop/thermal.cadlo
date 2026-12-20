@@ -10,10 +10,11 @@ const TOLERANCE = 1e-10
 struct LoopState {
     controller: ThermalController.State
     temperature_c: F64
+    tick: I64
 }
 
 fn init_loop() -> LoopState {
-    return LoopState(ThermalController.init(), 20.0)
+    return LoopState(ThermalController.init(), 20.0, 0)
 }
 
 # The plant is a first-order heater with a 20 C ambient temperature.
@@ -25,8 +26,9 @@ fn plant_step(temperature_c: F64, heater: F64) -> F64 {
 
 fn tick(state: LoopState) -> (LoopState, F64) {
     input = ThermalController.Input(state.temperature_c, SETPOINT)
-    controller, heater = ThermalController.step(state.controller, input)
-    return (LoopState(controller, plant_step(state.temperature_c, heater)), heater)
+    clock = Time.Clock(tick = state.tick, now = instant(state.tick * nanoseconds(ThermalController.PERIOD)), elapsed_ticks = 1)
+    controller, heater = ThermalController.step(state.controller, input, clock)
+    return (LoopState(controller, plant_step(state.temperature_c, heater), state.tick + 1), heater)
 }
 
 fn main(args: List<String>) -> I64 {
