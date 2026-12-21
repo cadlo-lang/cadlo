@@ -40,6 +40,13 @@ fn specialize_scope(
                 pending.push((block.name.text.clone(), instance.clone()));
             }
         }
+        for (index, test) in scope.tests.iter().enumerate() {
+            for item in &test.items {
+                if let crate::syntax::TestItem::Instance(instance) = item {
+                    pending.push((format!("__cadlo_test_{index}"), instance.clone()));
+                }
+            }
+        }
         for export in &scope.exports {
             if let Some(block) = scope
                 .blocks
@@ -192,6 +199,13 @@ fn resolve_args(
         }
     }
     if args.is_empty() {
+        for param in &target.type_params {
+            if let Some(inferred) = infer_block_arg(target, instance, &param.name.text) {
+                args.push(inferred);
+            }
+        }
+    }
+    if args.is_empty() {
         args.resize(
             target.type_params.len(),
             TypeRef::Named(Name {
@@ -248,6 +262,42 @@ fn resolve_map(ty: TypeRef, maps: &BTreeMap<String, TypeRef>) -> TypeRef {
 }
 
 fn check_bound(bound: &str, arg: &TypeRef, span: Span) -> Result<(), Diagnostic> {
+    if bound.is_empty() {
+        return match arg {
+            TypeRef::Named(name)
+                if matches!(
+                    name.text.as_str(),
+                    "Bool" | "I64" | "F32" | "F64" | "Duration" | "Instant"
+                ) =>
+            {
+                Ok(())
+            }
+            TypeRef::Fixed { word, frac, span } => {
+                if crate::fixed::Format::new(&word.text, *frac).is_some() {
+                    Ok(())
+                } else {
+                    Err(Diagnostic::new(
+                        "E0222",
+                        *span,
+                        format!("invalid fixed-point type Fixed<{}, {frac}>", word.text),
+                    ))
+                }
+            }
+            TypeRef::Named(name) => Err(Diagnostic::new(
+                "E0222",
+                name.span,
+                format!(
+                    "type '{}' cannot be used as a block type argument",
+                    name.text
+                ),
+            )),
+            _ => Err(Diagnostic::new(
+                "E0222",
+                span,
+                "a type argument must be a scalar type",
+            )),
+        };
+    }
     if bound != "Real" {
         return Err(Diagnostic::new(
             "E0222",
@@ -384,9 +434,10 @@ fn subst_type(ty: &mut TypeRef, map: &BTreeMap<String, TypeRef>) {
 fn subst_stmts(statements: &mut [Stmt], map: &BTreeMap<String, TypeRef>) {
     for statement in statements {
         match statement {
-            Stmt::Assign(_, value) | Stmt::Evaluate(value) | Stmt::Return(value) => {
-                subst_expr(value, map)
-            }
+            Stmt::Assign(_, value)
+            | Stmt::Evaluate(value)
+            | Stmt::Return(value)
+            | Stmt::Assert(value) => subst_expr(value, map),
             Stmt::For {
                 first, last, body, ..
             } => {
@@ -437,6 +488,15 @@ fn subst_expr(expr: &mut Expr, map: &BTreeMap<String, TypeRef>) {
             }
         }
         ExprKind::After(inner) => subst_expr(inner, map),
+        ExprKind::Approx {
+            left,
+            right,
+            tolerance,
+        } => {
+            subst_expr(left, map);
+            subst_expr(right, map);
+            subst_expr(tolerance, map);
+        }
         ExprKind::Convert(ty, inner) => {
             subst_type(ty, map);
             subst_expr(inner, map);
@@ -572,6 +632,36 @@ fn collect_function_instances(
             }
         }
     }
+    let tests = scope(project, file, module.as_deref()).tests.clone();
+    for (index, test) in tests.into_iter().enumerate() {
+        env.clear();
+        let mut statements = Vec::new();
+        for item in &test.items {
+            if let crate::syntax::TestItem::Statement(statement) = item {
+                statements.push(statement.clone());
+            }
+        }
+        if statements.is_empty() {
+            continue;
+        }
+        let rewritten = rewrite_stmts(
+            &mut RewriteCtx { generics, created },
+            &statements,
+            &mut env,
+            None,
+        )?;
+        if let Some(target) = scope_mut(project, file, module.as_deref())
+            .tests
+            .get_mut(index)
+        {
+            let mut next = rewritten.into_iter();
+            for item in &mut target.items {
+                if let crate::syntax::TestItem::Statement(statement) = item {
+                    *statement = next.next().expect("rewritten test statement");
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -637,6 +727,7 @@ fn rewrite_stmt(
         }
         Stmt::Evaluate(value) => Stmt::Evaluate(rewrite_expr(ctx, value, env, None)?),
         Stmt::Return(value) => Stmt::Return(rewrite_expr(ctx, value, env, result)?),
+        Stmt::Assert(value) => Stmt::Assert(rewrite_expr(ctx, value, env, None)?),
         Stmt::For {
             index,
             first,
@@ -732,6 +823,15 @@ fn rewrite_expr(
         }
         ExprKind::After(inner) => {
             **inner = rewrite_expr(ctx, inner, env, None)?;
+        }
+        ExprKind::Approx {
+            left,
+            right,
+            tolerance,
+        } => {
+            **left = rewrite_expr(ctx, left, env, None)?;
+            **right = rewrite_expr(ctx, right, env, None)?;
+            **tolerance = rewrite_expr(ctx, tolerance, env, None)?;
         }
         ExprKind::Convert(_, inner) => {
             **inner = rewrite_expr(ctx, inner, env, None)?;
@@ -869,6 +969,32 @@ fn is_numeric_literal(expr: &Expr) -> bool {
     }
 }
 
+fn infer_block_arg(target: &Block, instance: &Instance, param: &str) -> Option<TypeRef> {
+    for port in target
+        .params
+        .iter()
+        .chain(&target.calibrations)
+        .chain(&target.inputs)
+    {
+        let TypeRef::Named(name) = &port.ty else {
+            continue;
+        };
+        if name.text != param {
+            continue;
+        }
+        if let Some((_, value)) = instance.arguments.iter().find(|(label, _)| {
+            label
+                .as_ref()
+                .is_some_and(|label| label.text == port.name.text)
+        }) {
+            if let Some(ty) = infer_expr(value, &BTreeMap::new()) {
+                return Some(ty);
+            }
+        }
+    }
+    None
+}
+
 fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>) -> Option<TypeRef> {
     match &expr.kind {
         ExprKind::Name(name) => env.get(&name.text).cloned(),
@@ -876,6 +1002,8 @@ fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>) -> Option<TypeRef> {
         ExprKind::F32(_) => Some(named("F32", expr.span)),
         ExprKind::F64(_) => Some(named("F64", expr.span)),
         ExprKind::Bool(_) => Some(named("Bool", expr.span)),
+        ExprKind::Duration(_) => Some(named("Duration", expr.span)),
+        ExprKind::Unit(inner, _) => infer_expr(inner, env),
         ExprKind::Unary(Unary::Neg, inner) => infer_expr(inner, env),
         ExprKind::Binary(Binary::Add | Binary::Sub | Binary::Mul | Binary::Div, left, right) => {
             infer_expr(left, env).or_else(|| infer_expr(right, env))
@@ -934,6 +1062,20 @@ fn rewrite_instance(
         {
             item.ty.text = specialized.into();
             item.type_args.clear();
+        }
+    }
+    if let Some(index) = owner.strip_prefix("__cadlo_test_") {
+        if let Ok(index) = index.parse::<usize>() {
+            if let Some(test) = scope.tests.get_mut(index) {
+                for item in &mut test.items {
+                    if let crate::syntax::TestItem::Instance(item) = item {
+                        if item.name.text == instance {
+                            item.ty.text = specialized.into();
+                            item.type_args.clear();
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1095,6 +1237,34 @@ fn apply_scope_maps(
         }
         subst_type(&mut function.result, &maps);
         subst_stmts(&mut function.body, &maps);
+    }
+    for test in &mut scope.tests {
+        let maps = config.clone();
+        for item in &mut test.items {
+            match item {
+                crate::syntax::TestItem::Statement(statement) => {
+                    subst_stmts(std::slice::from_mut(statement), &maps);
+                }
+                crate::syntax::TestItem::Assert(assertion) => {
+                    subst_expr(&mut assertion.predicate, &maps);
+                    match &mut assertion.form {
+                        crate::syntax::AssertForm::Eventually { by } => subst_expr(by, &maps),
+                        crate::syntax::AssertForm::AfterAlways { after } => {
+                            subst_expr(after, &maps)
+                        }
+                        crate::syntax::AssertForm::At { time } => subst_expr(time, &maps),
+                        _ => {}
+                    }
+                }
+                crate::syntax::TestItem::Run {
+                    period, duration, ..
+                } => {
+                    subst_expr(period, &maps);
+                    subst_expr(duration, &maps);
+                }
+                _ => {}
+            }
+        }
     }
 }
 

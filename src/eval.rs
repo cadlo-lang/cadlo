@@ -1,6 +1,35 @@
 use crate::host_runtime::{self, CsvTable};
 use crate::ir::{Expr, ExprKind, Host, Program, Stmt, Type};
 use crate::syntax::{Binary, Unary};
+use std::cell::Cell;
+use std::sync::Once;
+
+thread_local! {
+    static SILENCE_ASSERT: Cell<bool> = const { Cell::new(false) };
+}
+
+fn silence_assert_panics() {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if SILENCE_ASSERT.with(Cell::get) && is_assert_panic(info) {
+                return;
+            }
+            previous(info);
+        }));
+    });
+}
+
+fn is_assert_panic(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    info.payload()
+        .downcast_ref::<&str>()
+        .is_some_and(|message| message.starts_with("cadlo assertion failed"))
+        || info
+            .payload()
+            .downcast_ref::<String>()
+            .is_some_and(|message| message.starts_with("cadlo assertion failed"))
+}
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -86,7 +115,28 @@ impl Program {
                 ));
             }
         }
-        Ok(self.evaluate_checked(function, arguments))
+        silence_assert_panics();
+        SILENCE_ASSERT.with(|flag| flag.set(true));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.evaluate_checked(function, arguments)
+        }));
+        SILENCE_ASSERT.with(|flag| flag.set(false));
+        match result {
+            Ok(value) => Ok(value),
+            Err(payload) => {
+                if let Some(message) = payload.downcast_ref::<String>() {
+                    if message.starts_with("cadlo assertion failed") {
+                        return Err(message.clone());
+                    }
+                }
+                if let Some(message) = payload.downcast_ref::<&str>() {
+                    if message.starts_with("cadlo assertion failed") {
+                        return Err((*message).to_owned());
+                    }
+                }
+                std::panic::resume_unwind(payload)
+            }
+        }
     }
 
     /// Build the clock value for one controller tick.
@@ -182,6 +232,11 @@ impl Program {
                 }
                 Stmt::Evaluate(value) => {
                     self.evaluate_expr(value, locals);
+                }
+                Stmt::Assert(value) => {
+                    if !self.evaluate_expr(value, locals).boolean() {
+                        panic!("cadlo assertion failed");
+                    }
                 }
                 Stmt::For {
                     index,
@@ -394,6 +449,16 @@ impl Program {
                 Value::F64(number) => Value::F32(number as f32),
                 _ => unreachable!("checked F32 conversion"),
             },
+            ExprKind::Approx {
+                left,
+                right,
+                tolerance,
+            } => {
+                let left = self.evaluate_expr(left, locals);
+                let right = self.evaluate_expr(right, locals);
+                let tolerance = self.evaluate_expr(tolerance, locals);
+                Value::Bool(approx_within(&left, &right, &tolerance))
+            }
             ExprKind::Abs(value) => match self.evaluate_expr(value, locals) {
                 Value::I64(number) => Value::I64(number.wrapping_abs()),
                 Value::F32(number) => Value::F32(number.abs()),
@@ -682,5 +747,35 @@ fn evaluate_host(operation: Host, mut arguments: impl Iterator<Item = Value>) ->
         Host::Concat => Value::String(host_runtime::concat(argument().text(), argument().text())),
         Host::PrintLine => Value::Bool(host_runtime::print_line(argument().text())),
         Host::ErrorLine => Value::Bool(host_runtime::error_line(argument().text())),
+    }
+}
+
+fn approx_within(left: &Value, right: &Value, tolerance: &Value) -> bool {
+    match (left, right, tolerance) {
+        (Value::I64(left), Value::I64(right), Value::I64(tolerance)) => {
+            left.abs_diff(*right) <= tolerance.unsigned_abs() && *tolerance >= 0
+        }
+        (Value::F32(left), Value::F32(right), Value::F32(tolerance)) => {
+            *tolerance >= 0.0 && (left - right).abs() <= *tolerance
+        }
+        (Value::F64(left), Value::F64(right), Value::F64(tolerance)) => {
+            *tolerance >= 0.0 && (left - right).abs() <= *tolerance
+        }
+        (
+            Value::Fixed {
+                raw: left,
+                bits,
+                frac,
+            },
+            Value::Fixed { raw: right, .. },
+            Value::Fixed { raw: tolerance, .. },
+        ) => {
+            let format = crate::fixed::Format {
+                bits: *bits,
+                frac: *frac,
+            };
+            *tolerance >= 0 && crate::fixed::abs(left.saturating_sub(*right), format) <= *tolerance
+        }
+        _ => unreachable!("checked approximate equality"),
     }
 }

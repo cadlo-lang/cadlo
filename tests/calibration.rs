@@ -37,8 +37,7 @@ block Outer {
 export Outer every 10 ms
 "#;
 
-const TEST: &str = r#"import std.Test
-import std.Time
+const TEST: &str = r#"import std.Time
 
 block Gain {
     calibration k: F64 = 2.0
@@ -51,11 +50,11 @@ block Gain {
 
 export Gain every 10 ms
 
-fn test() -> Test.Result {
+test "calibration override changes the gain" {
     state = init()
     clock = Time.Clock(tick = 0, now = instant(0), elapsed_ticks = 1)
     next, y = step(state, Input(u = 3.0), clock)
-    return Test.expect_f64(0, "y", y, 12.0, 0.0)
+    assert y == 12.0
 }
 "#;
 
@@ -147,7 +146,10 @@ fn cadlo_test_overrides_calibration_without_recompiling() {
     let scratch = Scratch::new();
     let path = scratch.write("gain_test.cadlo", TEST);
     let failed = failure(cadlo().arg("test").arg(&path));
-    assert!(failed.contains("y") || failed.contains("6"), "{failed}");
+    assert!(
+        failed.contains("FAIL") || failed.contains("calibration override"),
+        "{failed}"
+    );
     success(
         cadlo()
             .arg("test")
@@ -269,7 +271,8 @@ fn success(command: &mut Command) -> std::process::Output {
     let output = command.output().unwrap();
     assert!(
         output.status.success(),
-        "{}",
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     output
@@ -278,7 +281,11 @@ fn success(command: &mut Command) -> std::process::Output {
 fn failure(command: &mut Command) -> String {
     let output = command.output().unwrap();
     assert!(!output.status.success());
-    String::from_utf8(output.stderr).unwrap()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
 }
 
 #[allow(dead_code)]

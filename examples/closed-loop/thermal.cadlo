@@ -1,6 +1,5 @@
 import ThermalController
 import Trace
-import std.Test
 import std.Time
 
 const TICKS = 60
@@ -46,7 +45,7 @@ fn main(args: List<String>) -> I64 {
     return 0
 }
 
-fn test() -> Test.Result {
+test "thermal closed loop follows the first samples and settles" {
     # First three expected samples follow from the controller and plant equations.
     expected_temperature = [22.0, 23.72, 25.1064]
     expected_heater = [1.0, 0.96, 0.8792]
@@ -54,15 +53,10 @@ fn test() -> Test.Result {
     for i in 1:TICKS {
         state, heater = tick(state)
         if i <= 3 {
-            if !Test.near(heater, expected_heater[i], TOLERANCE) {
-                return Test.expect_f64(i - 1, "heater", heater, expected_heater[i], TOLERANCE)
-            } else if !Test.near(state.temperature_c, expected_temperature[i], TOLERANCE) {
-                return Test.expect_f64(i - 1, "temperature_c", state.temperature_c, expected_temperature[i], TOLERANCE)
-            }
+            assert heater ~= expected_heater[i] within TOLERANCE
+            assert state.temperature_c ~= expected_temperature[i] within TOLERANCE
         }
-        if state.temperature_c > SETPOINT + 0.1 {
-            return Test.expect_f64(i - 1, "temperature_c overshoot", state.temperature_c, SETPOINT, 0.1)
-        }
+        assert state.temperature_c <= SETPOINT + 0.1
     }
-    return Test.expect_f64(TICKS - 1, "final temperature_c", state.temperature_c, SETPOINT, 0.01)
+    assert state.temperature_c ~= SETPOINT within 0.01
 }

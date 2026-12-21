@@ -104,9 +104,10 @@ pub fn check_after_period(block: &Block, period_ns: i64) -> Result<(), Diagnosti
 pub fn rewrite_after(statements: &mut [Stmt], span: Span) {
     for statement in statements {
         match statement {
-            Stmt::Assign(_, value) | Stmt::Evaluate(value) | Stmt::Return(value) => {
-                rewrite_after_expr(value, span)
-            }
+            Stmt::Assign(_, value)
+            | Stmt::Evaluate(value)
+            | Stmt::Return(value)
+            | Stmt::Assert(value) => rewrite_after_expr(value, span),
             Stmt::For {
                 first, last, body, ..
             } => {

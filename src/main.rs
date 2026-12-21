@@ -12,7 +12,6 @@ mod hall_io;
 mod host_cli;
 mod plot;
 mod test_cli;
-mod test_output;
 mod thermal;
 
 use cadlo::Program;

@@ -1,11 +1,80 @@
 module Blocks {
-    public Constant, Gain, Sum, Difference, Product, Saturate, UnitDelay, DiscreteIntegrator, RateLimit, Switch, PI
+    public Constant, Step, Pulse, Ramp, Schedule, Gain, Sum, Difference, Product, Saturate, UnitDelay, DiscreteIntegrator, RateLimit, Switch, PI
 
-    block Constant<T: Real> {
-        param value: T = 0.0
+    block Constant<T> {
+        param value: T
         output y: T
         step {
             y = value
+        }
+    }
+
+    block Step<T> {
+        param at: Duration
+        param before: T
+        param after: T
+        output y: T
+        step {
+            if clock.now >= instant(nanoseconds(at)) {
+                y = after
+            } else {
+                y = before
+            }
+        }
+    }
+
+    block Pulse<T> {
+        param at: Duration
+        param width: Duration
+        param idle: T
+        param active: T
+        output y: T
+        step {
+            start = instant(nanoseconds(at))
+            stop = start + width
+            if clock.now >= start && clock.now < stop {
+                y = active
+            } else {
+                y = idle
+            }
+        }
+    }
+
+    block Ramp<T: Real> {
+        param start: Duration = 0 s
+        param slope: T
+        param initial: T = 0.0
+        output y: T
+        step {
+            if clock.now < instant(nanoseconds(start)) {
+                y = initial
+            } else {
+                elapsed = clock.now - instant(nanoseconds(start))
+                y = initial + slope * (F64(nanoseconds(elapsed)) / 1000000000.0)
+            }
+        }
+    }
+
+    block Schedule<T> {
+        param before: T
+        param t1: Duration
+        param v1: T
+        param t2: Duration
+        param v2: T
+        param t3: Duration
+        param v3: T
+        output y: T
+        step {
+            now = clock.now
+            if now >= instant(nanoseconds(t3)) {
+                y = v3
+            } else if now >= instant(nanoseconds(t2)) {
+                y = v2
+            } else if now >= instant(nanoseconds(t1)) {
+                y = v1
+            } else {
+                y = before
+            }
         }
     }
 

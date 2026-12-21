@@ -108,6 +108,7 @@ pub struct Scope {
     pub constants: Vec<(Name, Expr)>,
     pub functions: Vec<Function>,
     pub blocks: Vec<Block>,
+    pub tests: Vec<Test>,
     pub exports: Vec<ExportBlock>,
     pub public: Vec<Name>,
     pub period: Option<Period>,
@@ -202,6 +203,44 @@ pub struct Connect {
     pub span: Span,
 }
 
+/// A finite experiment: function checks, or a block run judged by assertions.
+#[derive(Clone, Debug)]
+pub struct Test {
+    pub name: String,
+    pub span: Span,
+    pub items: Vec<TestItem>,
+}
+
+#[derive(Clone, Debug)]
+pub enum TestItem {
+    Statement(Stmt),
+    Instance(Instance),
+    Connect(Connect),
+    Run {
+        period: Expr,
+        duration: Expr,
+        span: Span,
+    },
+    Assert(Assertion),
+}
+
+#[derive(Clone, Debug)]
+pub struct Assertion {
+    pub form: AssertForm,
+    pub predicate: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum AssertForm {
+    Once,
+    Always,
+    Never,
+    Eventually { by: Expr },
+    AfterAlways { after: Expr },
+    At { time: Expr },
+}
+
 #[derive(Clone, Debug)]
 pub struct Enum {
     pub name: Name,
@@ -253,6 +292,7 @@ pub enum Stmt {
         arms: Vec<MatchArm>,
     },
     Return(Expr),
+    Assert(Expr),
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +351,11 @@ pub enum ExprKind {
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     After(Box<Expr>),
+    Approx {
+        left: Box<Expr>,
+        right: Box<Expr>,
+        tolerance: Box<Expr>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -358,6 +403,8 @@ pub(crate) enum Kind<'a> {
     Export,
     Block,
     Connect,
+    Test,
+    Assert,
     Fn,
     Function,
     Return,
@@ -387,6 +434,7 @@ pub(crate) enum Kind<'a> {
     FatArrow,
     Assign,
     Not,
+    Approx,
     Op(Binary),
 }
 
@@ -434,6 +482,8 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     "export" => Kind::Export,
                     "block" => Kind::Block,
                     "connect" => Kind::Connect,
+                    "test" => Kind::Test,
+                    "assert" => Kind::Assert,
                     "fn" => Kind::Fn,
                     "function" => Kind::Function,
                     "return" => Kind::Return,
@@ -506,6 +556,7 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     ('>', Some('=')) => Some(Kind::Op(Binary::Ge)),
                     ('=', Some('=')) => Some(Kind::Op(Binary::Eq)),
                     ('!', Some('=')) => Some(Kind::Op(Binary::Ne)),
+                    ('~', Some('=')) => Some(Kind::Approx),
                     ('&', Some('&')) => Some(Kind::Op(Binary::And)),
                     ('|', Some('|')) => Some(Kind::Op(Binary::Or)),
                     _ => None,
@@ -743,6 +794,8 @@ impl<'a> Parser<'a> {
                 })
             } else if self.at(Kind::Block) {
                 self.block_decl().map(|block| scope.blocks.push(block))
+            } else if self.at(Kind::Test) {
+                self.test_decl().map(|test| scope.tests.push(test))
             } else if self.at(Kind::Export) && !self.at_export_fn() {
                 self.export_block().map(|export| scope.exports.push(export))
             } else if self.at(Kind::Export) || self.at(Kind::Fn) {
@@ -752,7 +805,7 @@ impl<'a> Parser<'a> {
                 self.public_names().map(|names| scope.public.extend(names))
             } else {
                 Err(self.expected(
-                    "a declaration (import, module, struct, enum, const, period, block, export, or fn)",
+                    "a declaration (import, module, struct, enum, const, period, block, test, export, or fn)",
                 ))
             };
             if let Err(error) = declaration {
@@ -819,6 +872,7 @@ impl<'a> Parser<'a> {
             Kind::Const,
             Kind::Period,
             Kind::Block,
+            Kind::Test,
             Kind::Fn,
             Kind::Export,
         ]
@@ -1008,6 +1062,135 @@ impl<'a> Parser<'a> {
         Ok(block)
     }
 
+    fn test_decl(&mut self) -> Parsed<Test> {
+        let start = self.take().span;
+        let name = self.string_literal()?;
+        self.expect(Kind::LeftBrace, "'{' after the test name")?;
+        let mut items = Vec::new();
+        self.lines();
+        while !self.at(Kind::RightBrace) {
+            items.push(self.test_item()?);
+            self.lines();
+        }
+        let end = self.take().span;
+        self.line_end()?;
+        Ok(Test {
+            name,
+            span: Span {
+                start: start.start,
+                end: end.end,
+            },
+            items,
+        })
+    }
+
+    fn test_item(&mut self) -> Parsed<TestItem> {
+        if self.at(Kind::Block) {
+            return self.instance().map(TestItem::Instance);
+        }
+        if self.at(Kind::Connect) {
+            return self.connect().map(TestItem::Connect);
+        }
+        if self.at_name("run") {
+            return self.run_item();
+        }
+        if self.at(Kind::Assert) {
+            return self.assertion().map(TestItem::Assert);
+        }
+        self.statement().map(TestItem::Statement)
+    }
+
+    fn run_item(&mut self) -> Parsed<TestItem> {
+        let start = self.take().span;
+        let every = self.name()?;
+        if every.text != "every" {
+            return Err(Diagnostic::new(
+                "E0002",
+                every.span,
+                "expected `every` and a duration, such as `run every 50 ms for 20 s`",
+            ));
+        }
+        let period = self.expr(0)?;
+        if !self.eat(Kind::For) {
+            return Err(self.expected("`for` and a duration, such as `run every 50 ms for 20 s`"));
+        }
+        let duration = self.expr(0)?;
+        let end = duration.span.end;
+        self.line_end()?;
+        Ok(TestItem::Run {
+            period,
+            duration,
+            span: Span {
+                start: start.start,
+                end,
+            },
+        })
+    }
+
+    fn assertion(&mut self) -> Parsed<Assertion> {
+        let start = self.take().span;
+        let form = if self.at_name("always") {
+            self.take();
+            self.expect(Kind::Colon, "':' after `always`")?;
+            AssertForm::Always
+        } else if self.at_name("never") {
+            self.take();
+            self.expect(Kind::Colon, "':' after `never`")?;
+            AssertForm::Never
+        } else if self.at_name("eventually") {
+            self.take();
+            let by = self.name()?;
+            if by.text != "by" {
+                return Err(Diagnostic::new(
+                    "E0002",
+                    by.span,
+                    "expected `by` and a time, such as `eventually by 60 s`",
+                ));
+            }
+            let time = self.expr(0)?;
+            self.expect(Kind::Colon, "':' after the `eventually` time")?;
+            AssertForm::Eventually { by: time }
+        } else if self.at_name("after") {
+            self.take();
+            let time = self.expr(0)?;
+            let always = self.name()?;
+            if always.text != "always" {
+                return Err(Diagnostic::new(
+                    "E0002",
+                    always.span,
+                    "expected `always` after the `after` time",
+                ));
+            }
+            self.expect(Kind::Colon, "':' after `always`")?;
+            AssertForm::AfterAlways { after: time }
+        } else if self.at_name("at") {
+            self.take();
+            let time = self.expr(0)?;
+            self.expect(Kind::Colon, "':' after the `at` time")?;
+            AssertForm::At { time }
+        } else {
+            AssertForm::Once
+        };
+        let predicate = self.expr(0)?;
+        self.line_end()?;
+        Ok(Assertion {
+            form,
+            span: Span {
+                start: start.start,
+                end: predicate.span.end,
+            },
+            predicate,
+        })
+    }
+
+    fn string_literal(&mut self) -> Parsed<String> {
+        let token = self.expect(Kind::String(""), "a string")?;
+        let Kind::String(raw) = token.kind else {
+            unreachable!()
+        };
+        Ok(raw.to_owned())
+    }
+
     fn at_name(&self, text: &str) -> bool {
         matches!(self.token().kind, Kind::Name(name) if name == text)
     }
@@ -1102,8 +1285,14 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         loop {
             let name = self.name()?;
-            self.expect(Kind::Colon, "':' and a bound such as `Real`")?;
-            let bound = self.name()?;
+            let bound = if self.eat(Kind::Colon) {
+                self.name()?
+            } else {
+                Name {
+                    text: String::new(),
+                    span: name.span,
+                }
+            };
             params.push(TypeParam { name, bound });
             if self.eat_op(Binary::Gt) {
                 break;
@@ -1499,7 +1688,9 @@ impl<'a> Parser<'a> {
         if self.eat(Kind::For) {
             return self.nested(Self::for_statement);
         }
-        let statement = if self.eat(Kind::Return) {
+        let statement = if self.eat(Kind::Assert) {
+            Stmt::Assert(self.expr(0)?)
+        } else if self.eat(Kind::Return) {
             Stmt::Return(self.expr(0)?)
         } else if self.at(Kind::Name(""))
             && matches!(
@@ -1719,6 +1910,36 @@ impl<'a> Parser<'a> {
                 };
                 continue;
             }
+            if self.at(Kind::Approx) {
+                if 3 < min_precedence {
+                    break;
+                }
+                self.take();
+                self.lines();
+                let right = self.expr(4)?;
+                let within = self.name()?;
+                if within.text != "within" {
+                    return Err(Diagnostic::new(
+                        "E0002",
+                        within.span,
+                        "expected `within` and a tolerance after `~=`",
+                    ));
+                }
+                let tolerance = self.expr(4)?;
+                let span = Span {
+                    start: left.span.start,
+                    end: tolerance.span.end,
+                };
+                left = Expr {
+                    kind: ExprKind::Approx {
+                        left: Box::new(left),
+                        right: Box::new(right),
+                        tolerance: Box::new(tolerance),
+                    },
+                    span,
+                };
+                continue;
+            }
             let op = match self.token().kind {
                 Kind::Op(op) => op,
                 Kind::Name("or") => Binary::Or,
@@ -1782,7 +2003,7 @@ impl<'a> Parser<'a> {
             }
             Kind::Name(_) => {
                 let name = self.name()?;
-                if name.text == "after" {
+                if name.text == "after" && matches!(self.token().kind, Kind::Number(_)) {
                     let duration = self.expr(7)?;
                     return Ok(Expr {
                         span: Span {
@@ -1838,28 +2059,28 @@ impl<'a> Parser<'a> {
                     Diagnostic::new("E0004", token.span, "I64 literal out of range")
                 })?;
                 if let Some(unit) = self.duration_unit() {
-                    ExprKind::Duration(duration_ns(value, unit, token.span)?)
+                    ExprKind::Duration(duration_ns(value as f64, unit, token.span)?)
                 } else {
                     ExprKind::I64(value)
                 }
             }
             Kind::Number(text) => {
                 self.take();
-                if self.duration_unit().is_some() {
-                    return Err(Diagnostic::new(
-                        "E0004",
-                        token.span,
-                        "a duration literal uses a whole number of ns, us, ms or s",
-                    ));
-                }
-                let value = text
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|number| number.is_finite())
-                    .ok_or_else(|| {
-                        Diagnostic::new("E0004", token.span, "invalid finite F64 literal")
+                if let Some(unit) = self.duration_unit() {
+                    let value = text.parse::<f64>().map_err(|_| {
+                        Diagnostic::new("E0004", token.span, "duration literal out of range")
                     })?;
-                ExprKind::F64(value)
+                    ExprKind::Duration(duration_ns(value, unit, token.span)?)
+                } else {
+                    let value = text
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|number| number.is_finite())
+                        .ok_or_else(|| {
+                            Diagnostic::new("E0004", token.span, "invalid finite F64 literal")
+                        })?;
+                    ExprKind::F64(value)
+                }
             }
             Kind::Not | Kind::Op(Binary::Sub) => {
                 self.take();
@@ -1931,15 +2152,25 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn duration_ns(count: i64, unit: &str, span: Span) -> Parsed<i64> {
+fn duration_ns(count: f64, unit: &str, span: Span) -> Parsed<i64> {
     let scale = match unit {
-        "ns" => 1,
-        "us" => 1_000,
-        "ms" => 1_000_000,
-        "s" => 1_000_000_000,
+        "ns" => 1.0,
+        "us" => 1_000.0,
+        "ms" => 1_000_000.0,
+        "s" => 1_000_000_000.0,
         _ => unreachable!("checked duration unit"),
     };
-    count
-        .checked_mul(scale)
-        .ok_or_else(|| Diagnostic::new("E0004", span, "duration literal out of range"))
+    let nanos = count * scale;
+    if !nanos.is_finite()
+        || nanos.fract() != 0.0
+        || nanos < i64::MIN as f64
+        || nanos > i64::MAX as f64
+    {
+        return Err(Diagnostic::new(
+            "E0004",
+            span,
+            "a duration literal must land on a whole number of nanoseconds",
+        ));
+    }
+    Ok(nanos as i64)
 }

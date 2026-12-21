@@ -1,6 +1,5 @@
 import Trace
 import std.Control
-import std.Test
 import std.Time
 
 period 100 ms
@@ -50,22 +49,17 @@ fn main(args: List<String>) -> I64 {
     return 0
 }
 
-fn test() -> Test.Result {
+test "motor closed loop follows the first samples and settles" {
     expected_speed = [25.0, 36.25, 47.375]
     expected_voltage = [1.0, 0.7, 0.8075]
     state = init_loop()
     for i in 1:TICKS {
         state, voltage = tick(state)
         if i <= 3 {
-            if !Test.near(voltage, expected_voltage[i], TOLERANCE) {
-                return Test.expect_f64(i - 1, "voltage_fraction", voltage, expected_voltage[i], TOLERANCE)
-            } else if !Test.near(state.speed_rpm, expected_speed[i], TOLERANCE) {
-                return Test.expect_f64(i - 1, "speed_rpm", state.speed_rpm, expected_speed[i], TOLERANCE)
-            }
+            assert voltage ~= expected_voltage[i] within TOLERANCE
+            assert state.speed_rpm ~= expected_speed[i] within TOLERANCE
         }
-        if state.speed_rpm > SETPOINT + 0.5 {
-            return Test.expect_f64(i - 1, "speed_rpm overshoot", state.speed_rpm, SETPOINT, 0.5)
-        }
+        assert state.speed_rpm <= SETPOINT + 0.5
     }
-    return Test.expect_f64(TICKS - 1, "final speed_rpm", state.speed_rpm, SETPOINT, 0.01)
+    assert state.speed_rpm ~= SETPOINT within 0.01
 }
