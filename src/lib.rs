@@ -28,11 +28,10 @@ pub use testing::TestVerdict;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
 use std::path::Path;
 
 impl Program {
-    /// Resolve imports, type-check the source, and load its host entry points.
+    /// Resolve imports, type-check the source, and load its exported entry points.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         Self::compile(path.as_ref(), None, None)
     }
@@ -118,27 +117,7 @@ impl Program {
         let mut program = ir::check(&mut project, controller.is_some(), block)
             .map_err(|error| project.render(error))?;
         testing::check_file(path)?;
-        let config = path.with_extension("host.toml");
-        match fs::read_to_string(&config) {
-            Ok(text) => {
-                let table = text
-                    .parse::<toml::Table>()
-                    .map_err(|error| format!("{}: {error}", config.display()))?;
-                if let Some(entrypoints) = table.get("entrypoints").and_then(toml::Value::as_table)
-                {
-                    program
-                        .set_entrypoints(entrypoints)
-                        .map_err(|error| format!("{}: {error}", config.display()))?;
-                } else if table.get("types").and_then(toml::Value::as_table).is_none() {
-                    return Err(format!(
-                        "{}: expected an [entrypoints] table",
-                        config.display()
-                    ));
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{}: {error}", config.display())),
-        }
+        reject_host_toml(path)?;
         if let Some((init, step)) = controller {
             let (init, step) = program
                 .controller_entries(init, step)
@@ -496,4 +475,37 @@ fn number_value(ty: &Type, number: f64) -> Result<Value, String> {
         }
         other => Err(format!("trace cannot sample input type {other:?}")),
     }
+}
+
+fn reject_host_toml(path: &Path) -> Result<(), String> {
+    let host = path.with_extension("host.toml");
+    if !host.is_file() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&host).map_err(|error| format!("{}: {error}", host.display()))?;
+    let table = text
+        .parse::<toml::Table>()
+        .map_err(|error| format!("{}: {error}", host.display()))?;
+    let mut exports = Vec::new();
+    if let Some(entrypoints) = table.get("entrypoints").and_then(toml::Value::as_table) {
+        for target in entrypoints.values().filter_map(toml::Value::as_str) {
+            let local = target.rsplit('.').next().unwrap_or(target);
+            if matches!(local, "init" | "step") {
+                exports.push("`export Name every <period>`".into());
+            } else {
+                exports.push(format!("`export fn {local}`"));
+            }
+        }
+    }
+    if table.get("types").and_then(toml::Value::as_table).is_some() {
+        exports.push("a `types { }` map or `[types]` in Cadlo.toml".into());
+    }
+    exports.sort();
+    exports.dedup();
+    let hint = if exports.is_empty() {
+        "declare entry points in the source with `export Name every <period>` or `export fn`".into()
+    } else {
+        format!("add {}", exports.join(", "))
+    };
+    Err(format!("{} is retired; {hint}", host.display()))
 }

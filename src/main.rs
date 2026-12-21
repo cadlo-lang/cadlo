@@ -89,17 +89,9 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
                 && (options.is_empty() || options == ["--offline"]) =>
         {
             let output = Path::new(output);
-            if output.canonicalize().ok().is_some_and(|output| {
-                [
-                    Path::new(source).to_path_buf(),
-                    Path::new(source).with_extension("host.toml"),
-                ]
-                .iter()
-                .any(|input| input.canonicalize().ok().as_ref() == Some(&output))
-            }) {
-                return Err(
-                    "build output must differ from its source and host configuration".into(),
-                );
+            if output.canonicalize().ok().as_ref() == Path::new(source).canonicalize().ok().as_ref()
+            {
+                return Err("build output must differ from its source".into());
             }
             application::build(Program::load(source)?, output, !options.is_empty())?;
             writeln!(stdout, "Built {}", output.display()).map_err(|error| error.to_string())

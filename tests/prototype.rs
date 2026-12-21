@@ -86,6 +86,14 @@ fn a_broken_thermal_controller_reports_the_first_failing_sample() {
 }
 
 #[test]
+fn bldc_drive_block_test_runs_in_both_backends() {
+    let source = "examples/bldc/current_control.cadlo";
+    let interpreted = success(cadlo().args(["test", source]));
+    let native = success(cadlo().args(["test", source, "--native", "--offline"]));
+    assert_eq!(native.stdout, interpreted.stdout);
+}
+
+#[test]
 fn standard_control_blocks_match_analytic_traces_in_both_backends() {
     let source = "examples/control/blocks.test.cadlo";
     let interpreted = success(cadlo().args(["test", source]));
@@ -759,12 +767,10 @@ fn rejects_import_cycles_and_private_names_across_files() {
 }
 
 #[test]
-fn host_configuration_selects_qualified_replay_entrypoints() {
+fn exported_functions_are_replay_entrypoints_without_a_host_file() {
     let scratch = Scratch::new();
-    let source = "period 1 s\nmodule Heat {\n    public State, Input, initialize, advance\n    struct State { heating: Bool }\n    struct Input { temperature_c: F64, sensor_ok: Bool }\n    fn initialize() -> State { return State(false) }\n    fn advance(previous: State, input: Input) -> (State, Bool) {\n        heating = previous.heating\n        if !input.sensor_ok { heating = false } else if input.temperature_c <= 19.0 { heating = true } else if input.temperature_c >= 21.0 { heating = false }\n        return (State(heating), heating)\n    }\n}\n";
+    let source = "period 1 s\nexport fn init() -> State {\n    return State(heating = false)\n}\nexport fn step(previous: State, input: Input) -> (State, Bool) {\n    heating = previous.heating\n    if !input.sensor_ok { heating = false } else if input.temperature_c <= 19.0 { heating = true } else if input.temperature_c >= 21.0 { heating = false }\n    return (State(heating = heating), heating)\n}\nstruct State { heating: Bool }\nstruct Input { temperature_c: F64, sensor_ok: Bool }\n";
     let path = scratch.write("control.cadlo", source);
-    let config = "[entrypoints]\ninit = \"Heat.initialize\"\nstep = \"Heat.advance\"\n";
-    scratch.write("control.host.toml", config);
 
     let actual = success(cadlo().arg("run").arg(&path).args(["--trace", INPUT]));
     let expected = success(cadlo().args(["run", THERMAL, "--trace", INPUT]));
@@ -772,11 +778,11 @@ fn host_configuration_selects_qualified_replay_entrypoints() {
 
     scratch.write(
         "control.host.toml",
-        &config.replace("Heat.advance", "Heat.missing"),
+        "[entrypoints]\ninit = \"init\"\nstep = \"step\"\n",
     );
-    let message = failure(cadlo().arg("check").arg(path));
+    let message = failure(cadlo().arg("check").arg(&path));
     assert!(
-        message.contains("entry point 'step' refers to unknown function 'Heat.missing'"),
+        message.contains("retired") && message.contains("export"),
         "{message}"
     );
 }

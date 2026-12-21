@@ -1,7 +1,7 @@
 use cadlo::{Program, Type, Value};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn run(options: &[String], stdout: &mut impl Write) -> Result<(), String> {
     let mut source = None;
@@ -86,10 +86,6 @@ fn write_typed_copy(source: &str, types: &[(String, String)]) -> Result<String, 
             .unwrap_or_else(|| std::ffi::OsStr::new("controller.cadlo")),
     );
     fs::write(&path, rewritten).map_err(|error| error.to_string())?;
-    let host = PathBuf::from(source).with_extension("host.toml");
-    if host.is_file() {
-        fs::copy(&host, path.with_extension("host.toml")).map_err(|error| error.to_string())?;
-    }
     Ok(path.display().to_string())
 }
 

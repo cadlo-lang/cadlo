@@ -1,3 +1,4 @@
+import std.Blocks
 import std.Math
 import std.Time
 
@@ -30,7 +31,7 @@ struct CurrentOutput {
     saturated: Bool
 }
 
-fn current_step(state: CurrentState, input: CurrentInput) -> CurrentOutput {
+export fn current_step(state: CurrentState, input: CurrentInput) -> CurrentOutput {
     kp = 2.0
     ki = 800.0
 
@@ -190,7 +191,7 @@ module Hall {
 }
 
 # Keep the replay adapter's existing entry point and wire format.
-fn hall_step(state: HallState, tick: I64, code: I64, reset: Bool) -> HallEstimate {
+export fn hall_step(state: HallState, tick: I64, code: I64, reset: Bool) -> HallEstimate {
     return Hall.step(state, Hall.Sample(tick = tick, code = code, reset = reset))
 }
 
@@ -690,4 +691,109 @@ block Drive {
 }
 
 export Drive every 100 us
+
+fn wrap_angle(angle: F64) -> F64 {
+    wrapped = angle
+    if wrapped >= 6.283185307179586 {
+        wrapped = wrapped - 6.283185307179586
+    }
+    if wrapped < 0.0 {
+        wrapped = wrapped + 6.283185307179586
+    }
+    return wrapped
+}
+
+fn hall_from_angle(angle: F64) -> I64 {
+    wrapped = wrap_angle(angle)
+    if wrapped < 1.0471975511965976 {
+        return 1
+    } else if wrapped < 2.0943951023931953 {
+        return 5
+    } else if wrapped < 3.141592653589793 {
+        return 4
+    } else if wrapped < 4.1887902047863905 {
+        return 6
+    } else if wrapped < 5.235987755982989 {
+        return 2
+    } else {
+        return 3
+    }
+}
+
+# Discrete free-shaft PMSM used by the drive block test. Parameters match
+# FixedSpeedMotor. Outputs follow the stored currents, angle, and speed.
+block FreeShaftPlant {
+    input enabled: Bool
+    input v_alpha: F64
+    input v_beta: F64
+
+    output hall_code: I64 = 1
+    output currents_valid: Bool = true
+    output i_a: F64 = 0.0
+    output i_b: F64 = 0.0
+    output shaft_rpm: F64 = 0.0
+
+    var angle: F64 = 0.5235987755982988
+    var shaft_omega: F64 = 0.0
+    var i_d: F64 = 0.0
+    var i_q: F64 = 0.0
+    var load: F64 = 0.03
+
+    step {
+        if clock.now >= instant(1500000000) {
+            load = 0.08
+        }
+        c = cos(angle)
+        s = sin(angle)
+        if enabled {
+            v_d = c * v_alpha + s * v_beta
+            v_q = 0.0 - s * v_alpha + c * v_beta
+            omega_e = 4.0 * shaft_omega
+            i_d = i_d + dt * ((v_d - 0.4 * i_d) / 0.001 + omega_e * i_q)
+            i_q = i_q + dt * ((v_q - 0.4 * i_q - omega_e * 0.02) / 0.001 - omega_e * i_d)
+        }
+        opposing = 0.0
+        if shaft_omega > 0.0 {
+            opposing = load
+        }
+        shaft_omega = shaft_omega + dt * (0.12 * i_q - 0.0003 * shaft_omega - opposing) / 0.0005
+        if shaft_omega < 0.0 {
+            shaft_omega = 0.0
+        }
+        angle = wrap_angle(angle + 4.0 * shaft_omega * dt)
+        hall_code = hall_from_angle(angle)
+        currents_valid = true
+        i_a = c * i_d - s * i_q
+        i_beta = s * i_d + c * i_q
+        i_b = (0.0 - i_a + 1.7320508075688772 * i_beta) / 2.0
+        shaft_rpm = shaft_omega * 9.549296585513721
+    }
+}
+
+test "drive starts a free shaft and holds 600 rpm" {
+    block drive = Drive()
+    block plant = FreeShaftPlant()
+    block start = Blocks.Constant(value = true)
+    block reset = Blocks.Constant(value = false)
+    block target = Blocks.Constant(value = 600.0)
+
+    connect plant.hall_code -> drive.hall_code
+    connect start.y -> drive.start
+    connect reset.y -> drive.reset
+    connect plant.currents_valid -> drive.currents_valid
+    connect plant.i_a -> drive.i_a
+    connect plant.i_b -> drive.i_b
+    connect target.y -> drive.target_rpm
+    connect drive.enabled -> plant.enabled
+    connect drive.v_alpha -> plant.v_alpha
+    connect drive.v_beta -> plant.v_beta
+
+    run every 100 us for 2500 ms
+
+    assert eventually by 200 ms: drive.enabled
+    assert eventually by 800 ms: plant.shaft_rpm >= 150.0
+    assert after 1500 ms always: plant.shaft_rpm >= 500.0
+    assert never: drive.fault != DriveFault.Clear
+}
+
 

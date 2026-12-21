@@ -1,7 +1,0 @@
-[entrypoints]
-current_step = "current_step"
-hall_step = "hall_step"
-init = "init"
-step = "step"
-drive_init = "init"
-drive_step = "step"

@@ -8,7 +8,7 @@ The name comes from **cad**ence and **lo**op, the two things every sampled contr
 import std.Blocks
 
 module ThermalController {
-    public State, Input, init, step
+    public Controller, State, Input, init, step
 
     block Controller {
         input temperature_c: F64

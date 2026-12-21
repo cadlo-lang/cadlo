@@ -6,7 +6,7 @@ The compiler distinguishes the **build host**, the **deployment target**, and an
 
 ## Where controller I/O lives
 
-Keep the BLDC `init` and `step` functions independent of their runner. The deployed firmware is a standalone program that links the generated Rust controller. A reusable adapter supplies the tick and the typed sensor snapshot, calls the controller, and applies its typed commands. The adapter owns units, calibration, acquisition timing, and how to inhibit outputs on bad or stale data. Keep scenario wiring in the simulation manifest and board-specific wiring in the board application.
+Keep the BLDC `init` and `step` functions independent of their runner. The deployed firmware is a standalone program that links the generated Rust controller. A reusable adapter supplies the tick and the typed sensor snapshot, calls the controller, and applies its typed commands. The adapter owns units, calibration, acquisition timing, and how to inhibit outputs on bad or stale data. Keep scenario wiring in block tests and board-specific wiring in the board application.
 
 | Environment | Runner |
 | --- | --- |

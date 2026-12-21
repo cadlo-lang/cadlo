@@ -2,7 +2,7 @@
 
 The [Cadlo controller](current_control.cadlo) and [Julia reference](reference.jl) implement the field-oriented current step and the Hall angle estimator. The drive is a `Drive` block exported at 100 µs. Its Disabled, Starting, Running, and Fault modes are states; helper functions still compute the current, Hall, and speed updates. The current-step vectors isolate the current loop with a supplied angle. The closed-loop exercise from the [pilot proposal](../../docs/pilot.md) derives that angle from Hall codes.
 
-[The host configuration](current_control.host.toml) selects the functions used by the replay CLI and generated Rust worker. Open any recorded run with `cadlo plot trace.csv`. The [trace viewer guide](../../docs/plotting.md) shows how to select channels and export a figure.
+`export Drive every 100 us` lowers the drive to `init` and `step`. `export fn current_step` and `export fn hall_step` are the replay entry points. Open any recorded run with `cadlo plot trace.csv`. The [trace viewer guide](../../docs/plotting.md) shows how to select channels and export a figure. The free-shaft scenario is the block test `drive starts a free shaft and holds 600 rpm` in `current_control.cadlo`, run with `cadlo test`.
 
 Use the [hand-calculated vectors](current_vectors.csv) as the first oracle. They specify measured phase currents, angle in radians, current references, previous integral terms in volts, and the voltage limit. They check the estimated rotor-frame currents, next integral terms, stator voltage, and saturation flag.
 

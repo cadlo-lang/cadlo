@@ -1,7 +1,7 @@
 import std.Blocks
 
 module ThermalController {
-    public State, Input, init, step
+    public Controller, State, Input, init, step
 
     block Controller {
         types {
