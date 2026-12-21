@@ -1319,23 +1319,7 @@ fn emit(
     check_nested_after(project, checked, item, period_ns)?;
     let mut helpers = Vec::new();
     let mut seen = BTreeSet::new();
-    {
-        let scope = scope_mut(project, file, module);
-        for item_enum in crate::states::enums(&item.def.block, span) {
-            if scope
-                .enums
-                .iter()
-                .any(|existing| existing.name.text == item_enum.name.text)
-            {
-                return Err(Diagnostic::new(
-                    "E0102",
-                    span,
-                    format!("lowering a block needs a free name {}", item_enum.name.text),
-                ));
-            }
-            scope.enums.push(item_enum);
-        }
-    }
+    emit_state_enums(project, checked, item, file, module, true)?;
     collect_helpers(project, checked, item, &mut helpers, &mut seen)?;
     let calibrations = calibration_fields(project, checked, item, "", &BTreeMap::new())?;
     let state_fields = state_fields(project, checked, item, "")?;
@@ -1484,6 +1468,42 @@ fn state_fields(
         )?);
     }
     Ok(fields)
+}
+
+fn emit_state_enums(
+    project: &mut Project,
+    checked: &BTreeMap<String, Checked>,
+    item: &Checked,
+    file: usize,
+    module: Option<&str>,
+    root: bool,
+) -> Result<(), Diagnostic> {
+    let span = item.def.block.name.span;
+    {
+        let scope = scope_mut(project, file, module);
+        for item_enum in crate::states::enums(&item.def.block, span) {
+            if scope
+                .enums
+                .iter()
+                .any(|existing| existing.name.text == item_enum.name.text)
+            {
+                if root {
+                    return Err(Diagnostic::new(
+                        "E0102",
+                        span,
+                        format!("lowering a block needs a free name {}", item_enum.name.text),
+                    ));
+                }
+                continue;
+            }
+            scope.enums.push(item_enum);
+        }
+    }
+    for instance in &item.def.block.instances {
+        let key = resolve_block(project, &item.def, &instance.ty)?;
+        emit_state_enums(project, checked, &checked[&key], file, module, false)?;
+    }
+    Ok(())
 }
 
 fn collect_helpers(
@@ -2475,9 +2495,10 @@ fn convert_default(expr: Expr, ty: &TypeRef) -> Expr {
 fn strip_units_in_stmts(statements: &mut [Stmt]) {
     for statement in statements {
         match statement {
-            Stmt::Assign(_, value) | Stmt::Evaluate(value) | Stmt::Return(value) => {
-                strip_units_in_expr(value)
-            }
+            Stmt::Assign(_, value)
+            | Stmt::Evaluate(value)
+            | Stmt::Return(value)
+            | Stmt::Assert(value) => strip_units_in_expr(value),
             Stmt::For {
                 first, last, body, ..
             } => {
@@ -2527,6 +2548,15 @@ fn strip_units_in_expr(expr: &mut Expr) {
             for (_, value) in arguments {
                 strip_units_in_expr(value);
             }
+        }
+        ExprKind::Approx {
+            left,
+            right,
+            tolerance,
+        } => {
+            strip_units_in_expr(left);
+            strip_units_in_expr(right);
+            strip_units_in_expr(tolerance);
         }
         _ => {}
     }
@@ -2601,7 +2631,7 @@ fn walk_assigns(
                     walk_assigns(&arm.body, visit)?;
                 }
             }
-            Stmt::Evaluate(_) | Stmt::Return(_) => {}
+            Stmt::Evaluate(_) | Stmt::Return(_) | Stmt::Assert(_) => {}
         }
     }
     Ok(())
@@ -2678,7 +2708,7 @@ fn walk_feedthrough(statements: &[Stmt], deps: &mut BTreeMap<String, BTreeSet<St
                     walk_feedthrough(&arm.body, deps);
                 }
             }
-            Stmt::Evaluate(_) | Stmt::Return(_) => {}
+            Stmt::Evaluate(_) | Stmt::Return(_) | Stmt::Assert(_) => {}
         }
     }
 }
@@ -2767,7 +2797,7 @@ fn walk_units(statements: &[Stmt], units: &mut BTreeMap<String, Unit>) -> Result
                     walk_units(&arm.body, units)?;
                 }
             }
-            Stmt::Evaluate(value) | Stmt::Return(value) => {
+            Stmt::Evaluate(value) | Stmt::Return(value) | Stmt::Assert(value) => {
                 expr_unit(value, units)?;
             }
         }
@@ -2849,6 +2879,31 @@ fn expr_unit(expr: &Expr, units: &BTreeMap<String, Unit>) -> Result<Option<Unit>
         ExprKind::Index(base, index) => {
             expr_unit(index, units)?;
             expr_unit(base, units)
+        }
+        ExprKind::Approx {
+            left,
+            right,
+            tolerance,
+        } => {
+            let left_unit = expr_unit(left, units)?;
+            let right_unit = expr_unit(right, units)?;
+            let tol_unit = expr_unit(tolerance, units)?;
+            match (left_unit, right_unit, tol_unit) {
+                (Some(left), Some(right), Some(tol)) if left != right || left != tol => {
+                    Err(Diagnostic::new(
+                        "E0220",
+                        expr.span,
+                        format!(
+                            "unit mismatch: [{}], [{}] and [{}]",
+                            left.display(),
+                            right.display(),
+                            tol.display()
+                        ),
+                    ))
+                }
+                (Some(unit), _, _) | (_, Some(unit), _) | (_, _, Some(unit)) => Ok(Some(unit)),
+                _ => Ok(None),
+            }
         }
         _ => Ok(None),
     }

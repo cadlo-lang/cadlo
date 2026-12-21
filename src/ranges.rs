@@ -410,7 +410,7 @@ fn eval_stmts(statements: &[Stmt], env: &mut BTreeMap<String, Interval>) {
                 }
                 *env = merged;
             }
-            Stmt::Evaluate(_) | Stmt::Return(_) => {}
+            Stmt::Evaluate(_) | Stmt::Return(_) | Stmt::Assert(_) => {}
         }
     }
 }

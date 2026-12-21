@@ -1,37 +1,7 @@
-import std.Text
-
 module Test {
-    public Result, near, expect_f64, expect_bool
-
-    enum Result {
-        Pass
-        PassAt(I64)
-        Fail(String)
-        FailAt(I64, String)
-    }
+    public near
 
     fn near(actual: F64, expected: F64, tolerance: F64) -> Bool {
         return tolerance >= 0.0 && actual >= expected - tolerance && actual <= expected + tolerance
-    }
-
-    fn expect_f64(tick: I64, field: String, actual: F64, expected: F64, tolerance: F64) -> Result {
-        if near(actual, expected, tolerance) {
-            return Result.Pass
-        }
-        message = Text.concat(field, ": expected ")
-        message = Text.concat(message, Text.format_f64(expected))
-        message = Text.concat(message, " within ")
-        message = Text.concat(message, Text.format_f64(tolerance))
-        message = Text.concat(message, ", got ")
-        return Result.FailAt(tick, Text.concat(message, Text.format_f64(actual)))
-    }
-
-    fn expect_bool(tick: I64, field: String, actual: Bool, expected: Bool) -> Result {
-        if actual == expected {
-            return Result.Pass
-        } else if expected {
-            return Result.FailAt(tick, Text.concat(field, ": expected true, got false"))
-        }
-        return Result.FailAt(tick, Text.concat(field, ": expected false, got true"))
     }
 }

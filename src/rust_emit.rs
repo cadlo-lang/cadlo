@@ -3,32 +3,170 @@ use crate::ir::{Expr, ExprKind, Program, Stmt, Type};
 use crate::syntax::{Binary, Unary};
 use std::fmt::Write;
 
-pub fn emit_test(program: &Program, entry: usize, result: usize) -> String {
-    let mut rust = emit_with(program, true);
+pub fn emit(program: &Program) -> String {
+    emit_with(program, false)
+}
+
+pub fn emit_function_test(program: &Program, entry: usize) -> String {
+    let mut rust = emit_with(program, true).replace("#![no_std]\n", "");
     let function = name(&program.functions[entry].name);
-    let result = name(&program.enums[result].name);
     writeln!(
         rust,
         "
+pub fn __cadlo_block_test() -> bool {{
+    false
+}}
+
+pub fn __cadlo_block_snapshots() -> ::std::vec::Vec<::std::string::String> {{
+    ::std::vec::Vec::new()
+}}
+
 pub fn __cadlo_test_verdict() -> (
     ::core::option::Option<::core::primitive::i64>,
     ::core::option::Option<::std::string::String>
 ) {{
-    use ::core::option::Option::{{None, Some}};
-    match {function}() {{
-        {result}::r#Pass => (None, None),
-        {result}::r#PassAt(tick) => (Some(tick), None),
-        {result}::r#Fail(message) => (None, Some(message)),
-        {result}::r#FailAt(tick, message) => (Some(tick), Some(message)),
+    ::std::panic::set_hook(::std::boxed::Box::new(|_| {{}}));
+    match ::std::panic::catch_unwind(|| {function}()) {{
+        Ok(_) => (::core::option::Option::None, ::core::option::Option::None),
+        Err(_) => (
+            ::core::option::Option::None,
+            ::core::option::Option::Some(::std::string::String::from(\"assertion failed\")),
+        ),
     }}
-}}"
+}}
+"
     )
     .unwrap();
     rust
 }
 
-pub fn emit(program: &Program) -> String {
-    emit_with(program, false)
+pub fn emit_block_test(program: &Program, period: i64, duration: i64) -> String {
+    let mut rust = emit_with(program, true).replace("#![no_std]\n", "");
+    let ticks = duration / period;
+    let init = program
+        .entrypoint("init")
+        .or_else(|| {
+            program
+                .functions
+                .iter()
+                .position(|function| function.name == "init" || function.name.ends_with(".init"))
+        })
+        .map(|index| name(&program.functions[index].name))
+        .unwrap_or_else(|| "r#init".into());
+    let step = program
+        .entrypoint("step")
+        .or_else(|| {
+            program
+                .functions
+                .iter()
+                .position(|function| function.name == "step" || function.name.ends_with(".step"))
+        })
+        .map(|index| name(&program.functions[index].name))
+        .unwrap_or_else(|| "r#step".into());
+    let clock = program
+        .clock_record()
+        .map(|index| name(&program.records[index].name))
+        .unwrap_or_else(|| "Clock".into());
+    let input = program
+        .records
+        .iter()
+        .position(|record| record.name == "Input" || record.name.ends_with(".Input"))
+        .map(|index| format!("{} {{}}", name(&program.records[index].name)))
+        .unwrap_or_else(|| "Input {}".into());
+    writeln!(
+        rust,
+        "
+pub fn __cadlo_block_test() -> bool {{
+    true
+}}
+
+pub fn __cadlo_test_verdict() -> (
+    ::core::option::Option<::core::primitive::i64>,
+    ::core::option::Option<::std::string::String>
+) {{
+    (::core::option::Option::None, ::core::option::Option::None)
+}}
+
+pub fn __cadlo_block_snapshots() -> ::std::vec::Vec<::std::string::String> {{
+    ::std::panic::set_hook(::std::boxed::Box::new(|_| {{}}));
+    let mut state = {init}();
+    let mut lines = ::std::vec::Vec::new();
+    for tick in 0..{ticks} {{
+        let clock = {clock} {{
+            tick: tick as ::core::primitive::i64,
+            now: Instant((tick as ::core::primitive::i64) * {period}_i64),
+            elapsed_ticks: 1,
+        }};
+        let stepped = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{
+            {step}(state.clone(), {input}, clock)
+        }}));
+        match stepped {{
+            Ok((next, output)) => {{
+                state = next;
+                lines.push(__cadlo_snapshot(tick as ::core::primitive::i64, &state, &output));
+            }}
+            Err(_) => {{
+                lines.push(::std::format!(\"INVARIANT {{}}\", tick));
+                break;
+            }}
+        }}
+    }}
+    lines
+}}
+"
+    )
+    .unwrap();
+    rust.push_str(&snapshot_fn(program));
+    rust
+}
+
+fn snapshot_fn(program: &Program) -> String {
+    let init = program
+        .entrypoint("init")
+        .or_else(|| program.function_index("init"));
+    let Some(init) = init else {
+        return String::new();
+    };
+    let Type::Record(state) = program.functions[init].result else {
+        return String::new();
+    };
+    let mut fields = Vec::new();
+    for path in program.trace_names() {
+        let field = path.replace('.', "_");
+        if let Some((_, ty)) = program.records[state]
+            .fields
+            .iter()
+            .find(|(name, _)| *name == field)
+        {
+            let expr = format!("state.r#{field}");
+            let rendered = match ty {
+                Type::Enum(_) => {
+                    format!("::std::format!(\"{{:?}}\", {expr}).trim_start_matches(\"r#\")")
+                }
+                Type::Duration | Type::Instant => format!("{expr}.0"),
+                _ => expr,
+            };
+            fields.push((path.clone(), rendered));
+        }
+    }
+    let state_name = name(&program.records[state].name);
+    let output_name = program
+        .records
+        .iter()
+        .position(|record| record.name == "Output" || record.name.ends_with(".Output"))
+        .map(|index| name(&program.records[index].name))
+        .unwrap_or_else(|| "Output".into());
+    let mut body = format!(
+        "fn __cadlo_snapshot(tick: i64, state: &{state_name}, output: &{output_name}) -> ::std::string::String {{\n    let _ = output;\n    let mut line = ::std::format!(\"{{}} {{}}\", tick, tick * PERIOD_NS);\n"
+    );
+    // PERIOD_NS may be missing if emit used the export period; block tests always export.
+    for (path, expr) in fields {
+        body.push_str(&format!(
+            "    line.push_str(&::std::format!(\" {path}={{}}\", {expr}));\n"
+        ));
+    }
+    body.push_str("    line\n}\n");
+    body
 }
 
 fn emit_with(program: &Program, calibration_overrides: bool) -> String {
@@ -300,6 +438,15 @@ impl Emitter<'_> {
                     self.source_comment(&spaces, expr);
                     writeln!(self.output, "{spaces}let _ = {};", self.expr(expr)).unwrap();
                 }
+                Stmt::Assert(expr) => {
+                    self.source_comment(&spaces, expr);
+                    writeln!(
+                        self.output,
+                        "{spaces}if !({}) {{ panic!(\"cadlo assertion failed\"); }}",
+                        self.expr(expr)
+                    )
+                    .unwrap();
+                }
                 Stmt::For {
                     index,
                     first,
@@ -503,6 +650,39 @@ impl Emitter<'_> {
             }
             ExprKind::ToF64(value) => format!("{} as ::core::primitive::f64", self.operand(value)),
             ExprKind::ToF32(value) => format!("{} as ::core::primitive::f32", self.operand(value)),
+            ExprKind::Approx {
+                left,
+                right,
+                tolerance,
+            } => match left.ty {
+                Type::I64 => format!(
+                    "({} - {}).checked_abs().expect(\"Cadlo I64 overflow\") <= {}",
+                    self.operand(left),
+                    self.expr(right),
+                    self.expr(tolerance)
+                ),
+                Type::F32 => format!(
+                    "::core::primitive::f32::abs({} - {}) <= {}",
+                    self.expr(left),
+                    self.expr(right),
+                    self.expr(tolerance)
+                ),
+                Type::Fixed(format) => format!(
+                    "__cadlo_fixed_abs(({} - {}) as {}, {}) as {} <= {}",
+                    self.operand(left),
+                    self.expr(right),
+                    format.rust_ty(),
+                    format.bits,
+                    format.rust_ty(),
+                    self.expr(tolerance)
+                ),
+                _ => format!(
+                    "::core::primitive::f64::abs({} - {}) <= {}",
+                    self.expr(left),
+                    self.expr(right),
+                    self.expr(tolerance)
+                ),
+            },
             ExprKind::Abs(value) => match value.ty {
                 Type::I64 => format!(
                     "{}.checked_abs().expect(\"Cadlo I64 overflow\")",
@@ -623,6 +803,7 @@ impl Emitter<'_> {
             | ExprKind::ToF64(..)
             | ExprKind::ToF32(..)
             | ExprKind::Abs(..)
+            | ExprKind::Approx { .. }
             | ExprKind::Length(..)
             | ExprKind::Index(..)
             | ExprKind::Rescale(..)

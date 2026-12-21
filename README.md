@@ -54,7 +54,7 @@ The [getting-started guide](docs/getting-started.md) takes about 15 minutes: wri
 | Command | What it does |
 | --- | --- |
 | `cadlo check FILE` | Type-check a program and its imports. Add `--controller` to check the controller subset. Add `--block NAME` when a source exports several blocks. |
-| `cadlo test FILE` | Run the file's `test()` in the interpreter. Add `--native` to run it as generated Rust. |
+| `cadlo test FILE` | Run every `test` in the file and its imports, in the interpreter. Add `--native` to run them as generated Rust. |
 | `cadlo run FILE` | Interpret a program's `main`. |
 | `cadlo emit-rust FILE --output FILE.rs` | Generate a Rust library with the controller's `init` and `step`. |
 | `cadlo build FILE --output EXE` | Build a native executable from a program through Cargo. |

@@ -14,7 +14,7 @@ mod ranges;
 mod rust_emit;
 mod states;
 mod syntax;
-mod testing;
+pub mod testing;
 mod units;
 
 pub use diagram::{Document as Diagram, Location, Node as DiagramNode, View as DiagramView};
@@ -117,6 +117,7 @@ impl Program {
         let mut project = project::Project::load(path)?;
         let mut program = ir::check(&mut project, controller.is_some(), block)
             .map_err(|error| project.render(error))?;
+        testing::check_file(path)?;
         let config = path.with_extension("host.toml");
         match fs::read_to_string(&config) {
             Ok(text) => {

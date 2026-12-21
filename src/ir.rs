@@ -94,6 +94,7 @@ pub enum Stmt {
         arms: Vec<MatchArm>,
     },
     Return(Expr),
+    Assert(Expr),
 }
 
 pub struct MatchArm {
@@ -139,6 +140,11 @@ pub enum ExprKind {
     Host(Host, Vec<Expr>),
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
+    Approx {
+        left: Box<Expr>,
+        right: Box<Expr>,
+        tolerance: Box<Expr>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -1236,7 +1242,7 @@ impl Checker<'_> {
         let Some(initialized) = flow.as_mut() else {
             let span = match statement {
                 S::Assign(names, _) => names[0].span,
-                S::Return(value) | S::Evaluate(value) => value.span,
+                S::Return(value) | S::Evaluate(value) | S::Assert(value) => value.span,
                 S::For { index, .. } => index.span,
                 S::If { branches, .. } => branches[0].0.span,
                 S::Match { value, .. } => value.span,
@@ -1282,6 +1288,11 @@ impl Checker<'_> {
                 Ok(Stmt::Unpack(slots, checked))
             }
             S::Evaluate(value) => Ok(Stmt::Evaluate(self.expr(value, initialized)?)),
+            S::Assert(value) => {
+                let checked = self.expr(value, initialized)?;
+                self.require(checked.span, &Type::Bool, &checked.ty)?;
+                Ok(Stmt::Assert(checked))
+            }
             S::For {
                 index,
                 first,
@@ -1586,6 +1597,34 @@ impl Checker<'_> {
                     source.span,
                     "`after` is valid in a state transition guard",
                 ))
+            }
+            E::Approx {
+                left,
+                right,
+                tolerance,
+            } => {
+                let left = self.expr(left, initialized)?;
+                let right = self.expr(right, initialized)?;
+                let tolerance = self.expr(tolerance, initialized)?;
+                if left.ty != right.ty
+                    || !matches!(left.ty, Type::I64 | Type::F32 | Type::F64 | Type::Fixed(_))
+                {
+                    return Err(Diagnostic::new(
+                        "E0201",
+                        source.span,
+                        "`~=` compares two values of the same numeric type",
+                    ));
+                }
+                self.require(tolerance.span, &left.ty, &tolerance.ty)?;
+                return Ok(Expr {
+                    kind: ExprKind::Approx {
+                        left: Box::new(left),
+                        right: Box::new(right),
+                        tolerance: Box::new(tolerance),
+                    },
+                    ty: Type::Bool,
+                    span: source.span,
+                });
             }
             E::Unit(inner, _) => return self.check_expr(inner, initialized),
             E::String(value) => {

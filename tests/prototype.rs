@@ -80,7 +80,7 @@ fn a_broken_thermal_controller_reports_the_first_failing_sample() {
         String::from_utf8_lossy(&interpreted.stderr)
     );
     assert!(
-        report.contains("at tick 0: heater: expected 1 within 0.0000000001, got 0"),
+        report.contains("FAIL") && report.contains("thermal closed loop"),
         "{report}"
     );
 }
@@ -96,9 +96,8 @@ fn standard_control_blocks_match_analytic_traces_in_both_backends() {
 #[test]
 fn cadlo_test_reports_the_same_verdict_in_both_backends() {
     let scratch = Scratch::new();
-    let source = r#"import std.Test
-fn test() -> Test.Result {
-    return Test.expect_f64(3, "speed", 4.0, EXPECTED, 0.01)
+    let source = r#"test "speed sample" {
+    assert 4.0 ~= EXPECTED within 0.01
 }
 "#;
     let passing = scratch.write("pass.cadlo", &source.replace("EXPECTED", "4.005"));
@@ -120,7 +119,8 @@ fn test() -> Test.Result {
             .args(["--native", "--offline"]),
     );
     assert_eq!(native, interpreted);
-    assert!(interpreted.contains("at tick 3: speed: expected 5 within 0.01, got 4"));
+    assert!(interpreted.contains("FAIL"));
+    assert!(interpreted.contains("speed sample"));
 }
 
 #[test]
@@ -954,7 +954,11 @@ fn failure(command: &mut Command) -> String {
         !output.status.success(),
         "{command:?} unexpectedly succeeded"
     );
-    String::from_utf8(output.stderr).unwrap()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
 }
 
 struct Scratch {

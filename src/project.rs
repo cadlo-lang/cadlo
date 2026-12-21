@@ -93,11 +93,19 @@ impl Project {
         )?;
         for source in &mut self.sources {
             let has_blocks = !source.ast.root.blocks.is_empty()
-                || source
-                    .ast
-                    .modules
-                    .iter()
-                    .any(|module| !module.scope.blocks.is_empty());
+                || source.ast.root.tests.iter().any(|test| {
+                    test.items
+                        .iter()
+                        .any(|item| matches!(item, syntax::TestItem::Instance(_)))
+                })
+                || source.ast.modules.iter().any(|module| {
+                    !module.scope.blocks.is_empty()
+                        || module.scope.tests.iter().any(|test| {
+                            test.items
+                                .iter()
+                                .any(|item| matches!(item, syntax::TestItem::Instance(_)))
+                        })
+                });
             if !has_blocks {
                 continue;
             }

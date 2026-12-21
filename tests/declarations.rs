@@ -1,0 +1,293 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const PI: &str = r#"
+fn pi_law(kp: F64, ki: F64, error: F64, integral: F64, dt: F64) -> (F64, F64) {
+    next = integral + ki * dt * error
+    if next > 40.0 {
+        next = 40.0
+    }
+    return (kp * error + next, next)
+}
+
+test "pi_law clamps the integral" {
+    command, integral = pi_law(2.0, 0.1, 50.0, 39.9, 0.05)
+    assert integral == 40.0
+    assert command ~= 140.0 within 1e-9
+}
+"#;
+
+const SUPERVISOR: &str = r#"
+import std.Blocks
+
+block HeaterSupervisor {
+    input enable: Bool
+    input sensor_ok: Bool
+    input temperature: F64 [K]
+    output allow_heat: Bool = false
+
+    initial state Off {
+        entry { allow_heat = false }
+        if enable -> Heating
+    }
+
+    state Heating {
+        entry { allow_heat = true }
+        if not enable -> Off
+        else if temperature >= 481.15 [K] -> Holding
+        else if after 90 s -> Fault
+    }
+
+    state Holding {
+        if not enable -> Off
+    }
+
+    terminal state Fault {
+        entry { allow_heat = false }
+    }
+
+    from any if not sensor_ok or temperature > 553.15 [K] -> Fault
+}
+
+test "supervisor latches a sensor fault" {
+    block dut = HeaterSupervisor()
+    block enable = Blocks.Constant(value = true)
+    block sensor = Blocks.Step(at = 10 s, before = true, after = false)
+    block temp = Blocks.Constant(value = 300.0 [K])
+
+    connect enable.y -> dut.enable
+    connect sensor.y -> dut.sensor_ok
+    connect temp.y -> dut.temperature
+
+    run every 50 ms for 20 s
+
+    assert eventually by 10.05 s: dut.active == Fault
+    assert after 10.05 s always: not dut.allow_heat
+    assert never: dut.active == Holding
+}
+"#;
+
+const INNER: &str = r#"
+import std.Blocks
+
+block Inner {
+    output y: F64
+    var integral: F64 = 0.0
+    step {
+        integral = integral + 1.0
+        y = integral
+    }
+}
+
+block Outer {
+    output y: F64
+    block pi = Inner()
+    connect pi.y -> y
+}
+
+test "inner integral is visible" {
+    block controller = Outer()
+    run every 1 s for 3 s
+    assert at 2 s: controller.pi.integral == 3.0
+}
+"#;
+
+const INVARIANT: &str = r#"
+block Clamp {
+    output y: F64
+    var integral: F64 = 0.0
+    step {
+        integral = integral + 1.0
+        assert integral <= 1.5
+        y = integral
+    }
+}
+
+test "invariant fails the run" {
+    block dut = Clamp()
+    run every 1 s for 3 s
+    assert always: dut.y <= 10.0
+}
+"#;
+
+const FORMS: &str = r#"
+block Counter {
+    output y: F64
+    var n: F64 = 0.0
+    step {
+        n = n + 1.0
+        y = n
+    }
+}
+
+test "always never eventually after and at" {
+    block dut = Counter()
+    run every 1 s for 5 s
+    assert always: dut.y >= 1.0
+    assert never: dut.y < 0.0
+    assert eventually by 2 s: dut.y == 2.0
+    assert after 3 s always: dut.y >= 3.0
+    assert at 4 s: dut.y == 5.0
+}
+"#;
+
+#[test]
+fn function_and_block_tests_run_in_both_backends() {
+    let scratch = Scratch::new();
+    let pi = scratch.write("pi.cadlo", PI);
+    success(cadlo().args(["test", &pi]));
+    success(cadlo().args(["test", &pi, "--native", "--offline"]));
+
+    let supervisor = scratch.write("supervisor.cadlo", SUPERVISOR);
+    success(cadlo().args(["test", &supervisor]));
+    success(cadlo().args(["test", &supervisor, "--native", "--offline"]));
+}
+
+#[test]
+fn assertion_forms_and_inner_paths_pass_and_fail() {
+    let scratch = Scratch::new();
+    success(cadlo().args(["test", &scratch.write("forms.cadlo", FORMS)]));
+    success(cadlo().args(["test", &scratch.write("inner.cadlo", INNER)]));
+
+    let failed = failure(cadlo().args([
+        "test",
+        &scratch.write(
+            "miss.cadlo",
+            &FORMS.replace(
+                "assert eventually by 2 s: dut.y == 2.0",
+                "assert eventually by 2 s: dut.y == 9.0",
+            ),
+        ),
+    ]));
+    assert!(failed.contains("FAIL"), "{failed}");
+    assert!(failed.contains("closest value reached"), "{failed}");
+    assert!(failed.contains("first failing tick"), "{failed}");
+
+    for (name, source) in [
+        (
+            "always.cadlo",
+            FORMS.replace("assert always: dut.y >= 1.0", "assert always: dut.y >= 9.0"),
+        ),
+        (
+            "never.cadlo",
+            FORMS.replace("assert never: dut.y < 0.0", "assert never: dut.y == 1.0"),
+        ),
+        (
+            "after.cadlo",
+            FORMS.replace(
+                "assert after 3 s always: dut.y >= 3.0",
+                "assert after 3 s always: dut.y >= 9.0",
+            ),
+        ),
+        (
+            "at.cadlo",
+            FORMS.replace("assert at 4 s: dut.y == 5.0", "assert at 4 s: dut.y == 1.0"),
+        ),
+    ] {
+        let failed = failure(cadlo().args(["test", &scratch.write(name, &source)]));
+        assert!(failed.contains("FAIL"), "{failed}");
+        assert!(failed.contains("first failing tick"), "{failed}");
+    }
+}
+
+#[test]
+fn a_block_invariant_fails_at_its_tick() {
+    let scratch = Scratch::new();
+    let failed = failure(cadlo().args(["test", &scratch.write("invariant.cadlo", INVARIANT)]));
+    assert!(failed.contains("FAIL"), "{failed}");
+    assert!(
+        failed.contains("invariant") || failed.contains("assertion failed"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn tests_are_rejected_as_exports_and_omitted_from_firmware() {
+    let scratch = Scratch::new();
+    let source = scratch.write(
+        "gain.cadlo",
+        r#"
+block Gain {
+    input u: F64
+    output y: F64
+    step { y = u }
+}
+export Gain every 10 ms
+test "firmware stays free of tests" {
+    assert 1 == 1
+}
+"#,
+    );
+    success(cadlo().args(["check", &source]));
+    let rust = scratch.path.join("gain.rs");
+    success(cadlo().args(["emit-rust", &source, "--output", rust.to_str().unwrap()]));
+    let emitted = fs::read_to_string(&rust).unwrap();
+    assert!(!emitted.contains("firmware stays free of tests"));
+    assert!(!emitted.contains("cadlo_function_test"));
+}
+
+fn cadlo() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_cadlo"))
+}
+
+fn success(command: &mut Command) -> std::process::Output {
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn failure(command: &mut Command) -> String {
+    let output = command.output().unwrap();
+    assert!(!output.status.success());
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "cadlo-decl-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self { path }
+    }
+
+    fn write(&self, name: &str, contents: &str) -> String {
+        let path = self.path.join(name);
+        fs::write(&path, contents).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[allow(dead_code)]
+fn unused(path: &Path) -> &Path {
+    path
+}

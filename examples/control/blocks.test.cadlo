@@ -1,17 +1,14 @@
 import std.Control
-import std.Test
 
 const TOLERANCE = 1e-12
 
 # Reference samples come from direct evaluation of the documented difference equations.
-fn test() -> Test.Result {
+test "standard control functions match analytic samples" {
     raw = [-2.0, 0.0, 2.0]
     saturated = [-1.0, 0.0, 1.0]
     for i in 1:3 {
         actual = Control.saturate(raw[i], -1.0, 1.0)
-        if !Test.near(actual, saturated[i], TOLERANCE) {
-            return Test.expect_f64(i - 1, "saturation.output", actual, saturated[i], TOLERANCE)
-        }
+        assert actual ~= saturated[i] within TOLERANCE
     }
 
     config = Control.PI(2.0, 1.0, 0.5, -1.0, 1.0)
@@ -21,30 +18,21 @@ fn test() -> Test.Result {
     integral = 0.0
     for i in 1:2 {
         integral, output = Control.pi_clamp(config, integral, errors[i])
-        if !Test.near(integral, clamp_integral[i], TOLERANCE) {
-            return Test.expect_f64(i - 1, "clamping.integral", integral, clamp_integral[i], TOLERANCE)
-        } else if !Test.near(output, clamp_output[i], TOLERANCE) {
-            return Test.expect_f64(i - 1, "clamping.output", output, clamp_output[i], TOLERANCE)
-        }
+        assert integral ~= clamp_integral[i] within TOLERANCE
+        assert output ~= clamp_output[i] within TOLERANCE
     }
 
     # Held integration applies the output of the held integral, not of the rejected candidate.
     held_integral, held_output = Control.pi_clamp(config, 0.15, 0.4)
-    if !Test.near(held_integral, 0.15, TOLERANCE) {
-        return Test.expect_f64(2, "clamping.held_integral", held_integral, 0.15, TOLERANCE)
-    } else if !Test.near(held_output, 0.95, TOLERANCE) {
-        return Test.expect_f64(2, "clamping.held_output", held_output, 0.95, TOLERANCE)
-    }
+    assert held_integral ~= 0.15 within TOLERANCE
+    assert held_output ~= 0.95 within TOLERANCE
 
     feedback_integral = [-1.0, -1.5]
     integral = 0.0
     for i in 1:2 {
         integral, output = Control.pi_back_calculate(config, integral, 2.0, 1.0)
-        if !Test.near(integral, feedback_integral[i], TOLERANCE) {
-            return Test.expect_f64(i - 1, "back_calculation.integral", integral, feedback_integral[i], TOLERANCE)
-        } else if !Test.near(output, 1.0, TOLERANCE) {
-            return Test.expect_f64(i - 1, "back_calculation.output", output, 1.0, TOLERANCE)
-        }
+        assert integral ~= feedback_integral[i] within TOLERANCE
+        assert output ~= 1.0 within TOLERANCE
     }
 
     filtered = 0.0
@@ -55,11 +43,8 @@ fn test() -> Test.Result {
     for i in 1:3 {
         filtered = Control.low_pass(filtered, 1.0, 1.0, 1.0)
         limited = Control.rate_limit(limited, requested[i], 0.5, 2.0, 4.0)
-        if !Test.near(filtered, filter_output[i], TOLERANCE) {
-            return Test.expect_f64(i - 1, "low_pass.output", filtered, filter_output[i], TOLERANCE)
-        } else if !Test.near(limited, rate_output[i], TOLERANCE) {
-            return Test.expect_f64(i - 1, "rate_limiter.output", limited, rate_output[i], TOLERANCE)
-        }
+        assert filtered ~= filter_output[i] within TOLERANCE
+        assert limited ~= rate_output[i] within TOLERANCE
     }
 
     gains = Control.PID(Control.PI(1.0, 0.5, 0.5, -10.0, 10.0), 2.0, 0.5)
@@ -68,11 +53,7 @@ fn test() -> Test.Result {
     derivative = [1.0, 0.5]
     for i in 1:2 {
         state, output = Control.pid(gains, state, 1.0)
-        if !Test.near(state.derivative, derivative[i], TOLERANCE) {
-            return Test.expect_f64(i - 1, "pid.derivative", state.derivative, derivative[i], TOLERANCE)
-        } else if !Test.near(output, pid_output[i], TOLERANCE) {
-            return Test.expect_f64(i - 1, "pid.output", output, pid_output[i], TOLERANCE)
-        }
+        assert state.derivative ~= derivative[i] within TOLERANCE
+        assert output ~= pid_output[i] within TOLERANCE
     }
-    return Test.Result.Pass
 }

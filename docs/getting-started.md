@@ -42,7 +42,7 @@ The PI loop runs once a second. Its integral is stored in the generated state, a
 ./cadlo run examples/closed-loop/thermal.cadlo > thermal.csv
 ```
 
-The test checks the first three samples, limits overshoot to 0.1 °C, and requires the final temperature to settle within 0.01 °C of 30 °C. Open `thermal.csv` to see the sampled temperature, heater command, and next temperature at each tick. To see a regression report, change both gains to zero and run the test again. It reports the first failing tick and the expected and actual heater commands. Restore the original gains for the next step.
+The test checks the first three samples, limits overshoot to 0.1 °C, and requires the final temperature to settle within 0.01 °C of 30 °C. Open `thermal.csv` to see the sampled temperature, heater command, and next temperature at each tick. To see a regression report, change both gains to zero and run the test again. It reports `FAIL` and the assertion that did not hold. Restore the original gains for the next step.
 
 ## Generate Rust
 
