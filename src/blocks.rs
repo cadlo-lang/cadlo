@@ -28,6 +28,7 @@ pub(crate) struct PortInfo {
     pub(crate) span: Span,
 }
 
+#[derive(Clone)]
 pub(crate) struct Checked {
     pub(crate) def: Def,
     pub(crate) params: Vec<PortInfo>,
@@ -155,6 +156,7 @@ pub(crate) fn check_tree(
         project.warnings.extend(warnings);
         checked.insert(key.clone(), item);
     }
+    fill_composite_feedthrough(project, &mut checked);
     for item in checked.values() {
         analyze_composite(project, &checked, item)?;
     }
@@ -226,7 +228,7 @@ pub(crate) fn execution_order(
         .iter()
         .filter(|name| {
             let instance = bound.iter().find(|item| item.name == **name).unwrap();
-            !checked[&instance.key].has_feedthrough()
+            runs_after_producers(&checked[&instance.key])
         })
         .cloned()
         .collect();
@@ -236,6 +238,10 @@ pub(crate) fn execution_order(
         .cloned()
         .collect();
     Ok(direct.into_iter().chain(delayed).collect())
+}
+
+fn runs_after_producers(item: &Checked) -> bool {
+    !item.inputs.is_empty() && !item.has_feedthrough()
 }
 
 fn has_blocks(project: &Project) -> bool {
@@ -472,7 +478,7 @@ fn check_def(
         check_units(step, &params, &calibrations, &inputs, &outputs, &vars)?;
     }
     let feedthrough = if let Some(step) = &block.step {
-        feedthrough_of(step, &inputs, &outputs)
+        feedthrough_of(step, &inputs, &outputs, &vars)
     } else if !block.states.is_empty() {
         let mut body = Vec::new();
         for state in &block.states {
@@ -490,7 +496,7 @@ fn check_def(
                 body.extend(arm.action.clone());
             }
         }
-        feedthrough_of(&body, &inputs, &outputs)
+        feedthrough_of(&body, &inputs, &outputs, &vars)
     } else {
         BTreeMap::new()
     };
@@ -1947,7 +1953,7 @@ fn run_composite(
         .iter()
         .filter(|name| {
             let instance = bound.iter().find(|item| item.name == **name).unwrap();
-            !checked[&instance.key].has_feedthrough()
+            runs_after_producers(&checked[&instance.key])
         })
         .cloned()
         .collect();
@@ -2666,12 +2672,14 @@ fn feedthrough_of(
     statements: &[Stmt],
     inputs: &[PortInfo],
     outputs: &[PortInfo],
+    vars: &[PortInfo],
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut deps: BTreeMap<String, BTreeSet<String>> = inputs
         .iter()
         .map(|port| (port.name.clone(), BTreeSet::from([port.name.clone()])))
         .collect();
-    walk_feedthrough(statements, &mut deps);
+    let state: BTreeSet<String> = vars.iter().map(|port| port.name.clone()).collect();
+    walk_feedthrough(statements, &mut deps, &state);
     outputs
         .iter()
         .map(|output| {
@@ -2683,33 +2691,135 @@ fn feedthrough_of(
         .collect()
 }
 
-fn walk_feedthrough(statements: &[Stmt], deps: &mut BTreeMap<String, BTreeSet<String>>) {
+fn walk_feedthrough(
+    statements: &[Stmt],
+    deps: &mut BTreeMap<String, BTreeSet<String>>,
+    state: &BTreeSet<String>,
+) {
     for statement in statements {
         match statement {
             Stmt::Assign(names, value) => {
                 let used = expr_deps(value, deps);
                 for name in names {
+                    if state.contains(&name.text) {
+                        continue;
+                    }
                     deps.insert(name.text.clone(), used.clone());
                 }
             }
-            Stmt::For { body, .. } => walk_feedthrough(body, deps),
+            Stmt::For { body, .. } => walk_feedthrough(body, deps, state),
             Stmt::If {
                 branches,
                 otherwise,
             } => {
                 for (condition, body) in branches {
                     let _ = expr_deps(condition, deps);
-                    walk_feedthrough(body, deps);
+                    walk_feedthrough(body, deps, state);
                 }
-                walk_feedthrough(otherwise, deps);
+                walk_feedthrough(otherwise, deps, state);
             }
             Stmt::Match { arms, .. } => {
                 for arm in arms {
-                    walk_feedthrough(&arm.body, deps);
+                    walk_feedthrough(&arm.body, deps, state);
                 }
             }
             Stmt::Evaluate(_) | Stmt::Return(_) | Stmt::Assert(_) => {}
         }
+    }
+}
+
+fn fill_composite_feedthrough(project: &Project, checked: &mut BTreeMap<String, Checked>) {
+    for _ in 0..checked.len().saturating_add(1) {
+        let mut changed = false;
+        let keys: Vec<_> = checked.keys().cloned().collect();
+        for key in keys {
+            if checked[&key].def.block.instances.is_empty() {
+                continue;
+            }
+            let item = checked[&key].clone();
+            let Ok(bound) = bind_instances(project, checked, &item) else {
+                continue;
+            };
+            let Ok(links) = connections(&item, checked, &bound) else {
+                continue;
+            };
+            let feedthrough = composite_feedthrough(&item, checked, &bound, &links);
+            if checked[&key].feedthrough != feedthrough {
+                checked.get_mut(&key).unwrap().feedthrough = feedthrough;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn composite_feedthrough(
+    item: &Checked,
+    checked: &BTreeMap<String, Checked>,
+    bound: &[Bound],
+    links: &[(Endpoint, Endpoint, Span)],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for input in &item.inputs {
+        deps.insert(input.name.clone(), BTreeSet::from([input.name.clone()]));
+    }
+    for instance in bound {
+        let child = &checked[&instance.key];
+        for port in child.inputs.iter().chain(&child.outputs) {
+            deps.entry(format!("{}.{}", instance.name, port.name))
+                .or_default();
+        }
+    }
+    for output in &item.outputs {
+        deps.entry(output.name.clone()).or_default();
+    }
+    for _ in 0..deps.len().saturating_add(1) {
+        let mut changed = false;
+        for (source, destination, _) in links {
+            let from = deps.get(&endpoint_key(source)).cloned().unwrap_or_default();
+            let entry = deps.entry(endpoint_key(destination)).or_default();
+            let before = entry.len();
+            entry.extend(from);
+            changed |= entry.len() != before;
+        }
+        for instance in bound {
+            let child = &checked[&instance.key];
+            for (output, inputs) in &child.feedthrough {
+                let mut incoming = BTreeSet::new();
+                for input in inputs {
+                    if let Some(found) = deps.get(&format!("{}.{}", instance.name, input)) {
+                        incoming.extend(found.iter().cloned());
+                    }
+                }
+                let entry = deps
+                    .entry(format!("{}.{}", instance.name, output))
+                    .or_default();
+                let before = entry.len();
+                entry.extend(incoming);
+                changed |= entry.len() != before;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    item.outputs
+        .iter()
+        .map(|output| {
+            (
+                output.name.clone(),
+                deps.get(&output.name).cloned().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+fn endpoint_key(endpoint: &Endpoint) -> String {
+    match &endpoint.instance {
+        Some(instance) => format!("{instance}.{}", endpoint.port),
+        None => endpoint.port.clone(),
     }
 }
 

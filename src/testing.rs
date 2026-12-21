@@ -673,7 +673,9 @@ fn eval_expr(expr: &Expr, snapshot: &Snapshot) -> Result<PredValue, String> {
                     return Ok(value);
                 }
             }
-            let _ = base;
+            if matches!(base.kind, ExprKind::Name(_)) {
+                return Ok(PredValue::Enum(field.text.clone()));
+            }
             Err(format!("unknown signal '{}'", field.text))
         }
         ExprKind::Unary(Unary::Not, inner) => match eval_expr(inner, snapshot)? {

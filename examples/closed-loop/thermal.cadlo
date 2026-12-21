@@ -1,5 +1,6 @@
 import ThermalController
 import Trace
+import std.Blocks
 import std.Time
 
 const TICKS = 60
@@ -45,18 +46,36 @@ fn main(args: List<String>) -> I64 {
     return 0
 }
 
-test "thermal closed loop follows the first samples and settles" {
-    # First three expected samples follow from the controller and plant equations.
-    expected_temperature = [22.0, 23.72, 25.1064]
-    expected_heater = [1.0, 0.96, 0.8792]
-    state = init_loop()
-    for i in 1:TICKS {
-        state, heater = tick(state)
-        if i <= 3 {
-            assert heater ~= expected_heater[i] within TOLERANCE
-            assert state.temperature_c ~= expected_temperature[i] within TOLERANCE
-        }
-        assert state.temperature_c <= SETPOINT + 0.1
+# Outputs follow the stored temperature, so the closed loop with the controller is not algebraic.
+block HeaterPlant {
+    input heater: F64
+    output temperature_c: F64 = 20.0
+    var temperature: F64 = 20.0
+
+    step {
+        temperature = temperature + 0.1 * (20.0 - temperature) + 2.0 * heater
+        temperature_c = temperature
     }
-    assert state.temperature_c ~= SETPOINT within 0.01
+}
+
+test "thermal closed loop follows the first samples and settles" {
+    block controller = ThermalController.Controller()
+    block plant = HeaterPlant()
+    block setpoint = Blocks.Constant(value = 30.0)
+
+    connect plant.temperature_c -> controller.temperature_c
+    connect setpoint.y -> controller.setpoint_c
+    connect controller.heater -> plant.heater
+
+    run every 1 s for 60 s
+
+    # First three expected samples follow from the controller and plant equations.
+    assert at 0 s: controller.heater ~= 1.0 within 1e-10
+    assert at 0 s: plant.temperature_c ~= 22.0 within 1e-10
+    assert at 1 s: controller.heater ~= 0.96 within 1e-10
+    assert at 1 s: plant.temperature_c ~= 23.72 within 1e-10
+    assert at 2 s: controller.heater ~= 0.8792 within 1e-10
+    assert at 2 s: plant.temperature_c ~= 25.1064 within 1e-10
+    assert always: plant.temperature_c <= 30.1
+    assert at 59 s: plant.temperature_c ~= 30.0 within 0.01
 }

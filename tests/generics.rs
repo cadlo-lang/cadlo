@@ -89,7 +89,7 @@ export Controller every 1 s
 }
 
 #[test]
-fn type_map_in_host_toml_selects_f32() {
+fn type_map_in_cadlo_toml_selects_f32() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "pi.cadlo",
@@ -98,7 +98,7 @@ fn type_map_in_host_toml_selects_f32() {
 "
         ),
     );
-    scratch.write("pi.host.toml", "[types]\nT = \"F32\"\n");
+    scratch.write("Cadlo.toml", "[types]\nT = \"F32\"\n");
     success(cadlo().arg("check").arg(&path).arg("--controller"));
     let program = cadlo::Program::load_controller(&path, "init", "step").unwrap();
     let rust = program.emit_rust();

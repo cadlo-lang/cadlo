@@ -416,38 +416,6 @@ impl Program {
         }
     }
 
-    pub(crate) fn set_entrypoints(&mut self, table: &toml::Table) -> Result<(), String> {
-        let mut entrypoints = BTreeMap::new();
-        for (alias, target) in table {
-            let alias = alias.as_str();
-            if !identifier(alias) {
-                return Err(format!("invalid host entry point name '{alias}'"));
-            }
-            let target = target
-                .as_str()
-                .filter(|target| target.split('.').all(identifier))
-                .ok_or_else(|| format!("entry point '{alias}' needs a function name"))?;
-            let index = self
-                .functions
-                .iter()
-                .position(|function| function.name == target)
-                .ok_or_else(|| {
-                    format!("entry point '{alias}' refers to unknown function '{target}'")
-                })?;
-            if (alias != target && self.functions.iter().any(|function| function.name == alias))
-                || self.records.iter().any(|record| record.name == alias)
-                || self.enums.iter().any(|item| item.name == alias)
-            {
-                return Err(format!(
-                    "host entry point '{alias}' conflicts with a declaration"
-                ));
-            }
-            entrypoints.insert(alias.to_owned(), index);
-        }
-        self.entrypoints = entrypoints;
-        Ok(())
-    }
-
     pub fn type_name(&self, ty: &Type) -> String {
         match ty {
             Type::Bool => "Bool".into(),
@@ -581,14 +549,6 @@ fn duration_literal(expr: &syntax::Expr) -> Result<i64, Diagnostic> {
             "period requires a duration literal, such as `1 s` or `100 us`",
         )),
     }
-}
-
-fn identifier(text: &str) -> bool {
-    let mut bytes = text.bytes();
-    bytes
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -928,9 +888,12 @@ pub fn check(
             .collect();
         let name = qualified(namespace, &function.name);
         if namespace.file == 0 && function.exported {
-            program
-                .entrypoints
-                .insert(name.clone(), program.functions.len());
+            let index = program.functions.len();
+            program.entrypoints.insert(name.clone(), index);
+            let local = function.name.text.as_str();
+            if matches!(local, "init" | "step" | "default_calibration" | "main") {
+                program.entrypoints.entry(local.to_owned()).or_insert(index);
+            }
         }
         program.functions.push(Function {
             name,

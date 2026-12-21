@@ -1,6 +1,6 @@
 # Closed-loop examples
 
-The [thermal loop](thermal.cadlo) runs a PI controller against a first-order heater model at one-second intervals. The [DC motor loop](motor.cadlo) controls the speed of a first-order motor model at 100 ms intervals. Both tests compare the first three samples with analytic reference values, check the overshoot at every tick and check the final settling error.
+The [thermal loop](thermal.cadlo) runs a PI controller against a first-order heater model at one-second intervals. The [DC motor loop](motor.cadlo) controls the speed of a first-order motor model at 100 ms intervals. The thermal scenario is a block test: `cadlo test` wires the exported controller to the plant and checks the first samples, the overshoot, and the settled temperature. The motor test still compares the first three samples with analytic reference values, checks the overshoot at every tick and checks the final settling error.
 
     cadlo run examples/closed-loop/thermal.cadlo
     cadlo test examples/closed-loop/thermal.cadlo

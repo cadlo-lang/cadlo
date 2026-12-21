@@ -1128,7 +1128,6 @@ fn load_config_types(root: &Path) -> Result<BTreeMap<String, TypeRef>, Diagnosti
     let mut candidates = Vec::new();
     if let Some(directory) = root.parent() {
         candidates.push(directory.join("Cadlo.toml"));
-        candidates.push(root.with_extension("host.toml"));
     }
     for path in candidates {
         if !path.is_file() {

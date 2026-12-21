@@ -32,7 +32,7 @@ pub fn serve_hall(
 ) -> Result<(), String> {
     let index = program
         .entrypoint("hall_step")
-        .ok_or("Hall replay requires the 'hall_step' host entry point")?;
+        .ok_or("Hall replay requires `export fn hall_step`")?;
     let function = &program.functions()[index];
     let [state, Type::I64, Type::I64, Type::Bool] = function.parameters.as_slice() else {
         return Err("expected hall_step(HallState, I64, I64, Bool) -> HallEstimate".into());
@@ -97,11 +97,11 @@ pub fn serve_drive(
     output: impl Write,
 ) -> Result<(), String> {
     let init = program
-        .entrypoint("drive_init")
-        .ok_or("missing 'drive_init' host entry point")?;
+        .entrypoint("init")
+        .ok_or("drive replay requires an exported Drive block")?;
     let step = program
-        .entrypoint("drive_step")
-        .ok_or("missing 'drive_step' host entry point")?;
+        .entrypoint("step")
+        .ok_or("drive replay requires an exported Drive block")?;
     let initial = &program.functions()[init];
     let function = &program.functions()[step];
     let [state, request, clock] = function.parameters.as_slice() else {
@@ -235,7 +235,7 @@ fn wire_code(value: &Value) -> i64 {
 fn controller(program: &Program) -> Result<impl Fn([f64; 2], [f64; 6]) -> Outcome + '_, String> {
     let index = program
         .entrypoint("current_step")
-        .ok_or("current replay requires the 'current_step' host entry point")?;
+        .ok_or("current replay requires `export fn current_step`")?;
     let function = &program.functions()[index];
     let [state, input] = function.parameters.as_slice() else {
         return Err("expected current_step(CurrentState, CurrentInput) -> CurrentOutput".into());

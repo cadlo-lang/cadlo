@@ -12,7 +12,7 @@ Open `examples/closed-loop/ThermalController.cadlo`. The controller is a composi
 import std.Blocks
 
 module ThermalController {
-    public State, Input, init, step
+    public Controller, State, Input, init, step
 
     block Controller {
         input temperature_c: F64

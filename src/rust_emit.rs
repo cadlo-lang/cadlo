@@ -140,11 +140,13 @@ fn snapshot_fn(program: &Program) -> String {
         {
             let expr = format!("state.r#{field}");
             let rendered = match ty {
+                Type::Bool | Type::I64 | Type::Fixed(_) => expr,
+                Type::F32 | Type::F64 => format!("::std::format!(\"{{:?}}\", {expr})"),
                 Type::Enum(_) => {
                     format!("::std::format!(\"{{:?}}\", {expr}).trim_start_matches(\"r#\")")
                 }
                 Type::Duration | Type::Instant => format!("{expr}.0"),
-                _ => expr,
+                _ => continue,
             };
             fields.push((path.clone(), rendered));
         }
