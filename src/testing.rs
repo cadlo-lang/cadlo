@@ -911,14 +911,7 @@ pub fn first_assert_text(test: &Test) -> String {
 }
 
 fn assertion_text(assertion: &syntax::Assertion) -> String {
-    match &assertion.form {
-        AssertForm::Once => "assert ...".into(),
-        AssertForm::Always => "assert always: ...".into(),
-        AssertForm::Never => "assert never: ...".into(),
-        AssertForm::Eventually { .. } => "assert eventually by ...".into(),
-        AssertForm::AfterAlways { .. } => "assert after ... always: ...".into(),
-        AssertForm::At { .. } => "assert at ...".into(),
-    }
+    assertion.text.clone()
 }
 
 fn duration_ns(expr: &Expr) -> Result<i64, String> {
