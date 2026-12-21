@@ -165,15 +165,22 @@ fn assertion_forms_and_inner_paths_pass_and_fail() {
     assert!(failed.contains("FAIL"), "{failed}");
     assert!(failed.contains("closest value reached"), "{failed}");
     assert!(failed.contains("first failing tick"), "{failed}");
+    assert!(
+        failed.contains("assert eventually by 2 s: dut.y == 9.0"),
+        "{failed}"
+    );
 
-    for (name, source) in [
+    // The report names the assertion that failed, as it is written.
+    for (name, source, written) in [
         (
             "always.cadlo",
             FORMS.replace("assert always: dut.y >= 1.0", "assert always: dut.y >= 9.0"),
+            "assert always: dut.y >= 9.0",
         ),
         (
             "never.cadlo",
             FORMS.replace("assert never: dut.y < 0.0", "assert never: dut.y == 1.0"),
+            "assert never: dut.y == 1.0",
         ),
         (
             "after.cadlo",
@@ -181,16 +188,32 @@ fn assertion_forms_and_inner_paths_pass_and_fail() {
                 "assert after 3 s always: dut.y >= 3.0",
                 "assert after 3 s always: dut.y >= 9.0",
             ),
+            "assert after 3 s always: dut.y >= 9.0",
         ),
         (
             "at.cadlo",
             FORMS.replace("assert at 4 s: dut.y == 5.0", "assert at 4 s: dut.y == 1.0"),
+            "assert at 4 s: dut.y == 1.0",
         ),
     ] {
         let failed = failure(cadlo().args(["test", &scratch.write(name, &source)]));
         assert!(failed.contains("FAIL"), "{failed}");
         assert!(failed.contains("first failing tick"), "{failed}");
+        assert!(failed.contains(written), "{name}: {failed}");
     }
+}
+
+#[test]
+fn the_old_test_function_says_how_to_declare_a_test() {
+    let scratch = Scratch::new();
+    let failed = failure(cadlo().args([
+        "test",
+        &scratch.write("old.cadlo", "fn test() -> Bool {\n    return true\n}\n"),
+    ]));
+    assert!(failed.contains("error[E0013]"), "{failed}");
+    assert!(failed.contains("test \"name\" {"), "{failed}");
+    // One message, not the parse errors that follow from reading `test` as a function name.
+    assert_eq!(failed.matches("error[").count(), 1, "{failed}");
 }
 
 #[test]

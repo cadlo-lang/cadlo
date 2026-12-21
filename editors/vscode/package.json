@@ -51,7 +51,8 @@
         "cadlo.executablePath": {
           "type": "string",
           "default": "",
-          "description": "Path to the cadlo executable used to draw diagrams."
+          "scope": "machine",
+          "description": "Path to the cadlo executable used to draw diagrams. It can only be set in your user settings, not by a workspace, because the extension runs it."
         }
       }
     }

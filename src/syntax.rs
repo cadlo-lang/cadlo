@@ -229,6 +229,8 @@ pub struct Assertion {
     pub form: AssertForm,
     pub predicate: Expr,
     pub span: Span,
+    /// The assertion as written, on one line, for a failure report.
+    pub text: String,
 }
 
 #[derive(Clone, Debug)]
@@ -631,6 +633,8 @@ pub fn parse(source: &str, offset: usize) -> Result<File, Vec<Diagnostic>> {
         diagnostic.span.end += offset;
     }
     Parser {
+        source,
+        offset,
         tokens,
         cursor: 0,
         depth: 0,
@@ -640,6 +644,9 @@ pub fn parse(source: &str, offset: usize) -> Result<File, Vec<Diagnostic>> {
 }
 
 struct Parser<'a> {
+    source: &'a str,
+    /// What `parse` added to every span, so a span indexes `source` after taking it off.
+    offset: usize,
     tokens: Vec<Token<'a>>,
     cursor: usize,
     depth: usize,
@@ -1173,6 +1180,7 @@ impl<'a> Parser<'a> {
         };
         let predicate = self.expr(0)?;
         self.line_end()?;
+        let text = self.source_text(start.start, predicate.span.end);
         Ok(Assertion {
             form,
             span: Span {
@@ -1180,7 +1188,18 @@ impl<'a> Parser<'a> {
                 end: predicate.span.end,
             },
             predicate,
+            text,
         })
+    }
+
+    /// The source between two spans, as one line with single spaces.
+    fn source_text(&self, start: usize, end: usize) -> String {
+        self.source
+            .get(start.saturating_sub(self.offset)..end.saturating_sub(self.offset))
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn string_literal(&mut self) -> Parsed<String> {
@@ -1615,6 +1634,18 @@ impl<'a> Parser<'a> {
     fn function(&mut self) -> Parsed<Function> {
         let exported = self.eat(Kind::Export);
         self.expect(Kind::Fn, "'fn'")?;
+        if self.at(Kind::Test) {
+            // Before tests were declarations, a file's test was `fn test() -> Bool`. Take the
+            // word so that recovery does not start a test declaration from it.
+            let word = self.take().span;
+            return Err(Diagnostic::new(
+                "E0013",
+                word,
+                "a test is declared as `test \"name\" { ... }`, not as a function; \
+                 `test` is a keyword. Wire blocks and `assert` over a `run`, or put the checks \
+                 in the body (see docs/language.md#tests-and-debugging)",
+            ));
+        }
         let name = self.name()?;
         let type_params = self.type_params()?;
         self.expect(Kind::Open, "'('")?;

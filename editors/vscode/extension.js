@@ -5,6 +5,8 @@ const path = require("path");
 let panel;
 let timer;
 let current;
+// The source files the compiler named in the last diagram. The webview may only ask to open these.
+let knownPaths = new Set();
 
 function activate(context) {
   context.subscriptions.push(
@@ -81,6 +83,7 @@ async function refresh() {
   }
   try {
     const payload = await runDiagram(document);
+    knownPaths = collectPaths(payload);
     panel.webview.html = diagramHtml(payload);
   } catch (error) {
     panel.webview.html = errorHtml(String(error.message || error));
@@ -130,8 +133,26 @@ function cadloPath() {
   return process.platform === "win32" ? "cadlo.exe" : "cadlo";
 }
 
+function collectPaths(payload) {
+  const paths = new Set();
+  for (const view of payload.views || []) {
+    for (const node of view.nodes || []) {
+      if (node.location && !node.location.bundled && typeof node.location.path === "string") {
+        paths.add(node.location.path);
+      }
+    }
+  }
+  return paths;
+}
+
 async function reveal(location) {
-  if (!location || location.bundled) {
+  // The message comes from the webview, so open only a file the compiler reported.
+  if (
+    !location ||
+    location.bundled ||
+    typeof location.path !== "string" ||
+    !knownPaths.has(location.path)
+  ) {
     return;
   }
   const uri = vscode.Uri.file(location.path);
@@ -155,10 +176,12 @@ function diagramHtml(payload) {
     )
     .join("");
   const encoded = JSON.stringify(payload).replace(/</g, "\\u003c");
+  const nonce = require("crypto").randomBytes(16).toString("hex");
   return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
   <style>
     body { margin: 0; font-family: sans-serif; background: #fff; color: #1f1f1f; }
     header { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #ddd; }
@@ -173,7 +196,7 @@ function diagramHtml(payload) {
     <select id="views">${options}</select>
   </header>
   <div id="view"></div>
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const payload = ${encoded};
     const view = document.getElementById("view");
