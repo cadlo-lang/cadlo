@@ -4,7 +4,7 @@ Cadlo is a language for embedded application logic: numerical algorithms, sample
 
 Control logic is built from **blocks**: units with declared parameters, inputs, outputs and variables, composed with `connect` statements, the way Simulink composes a model. Every block is a state machine the compiler can analyse. Algorithms that need no memory between ticks stay ordinary **functions**, grouped in **modules**.
 
-This document describes the language as designed. Cadlo 0.1 implements part of it; the [Blocks milestone](https://github.com/cadlo-lang/cadlo/milestone/5) tracks the work to reach the rest.
+This document describes the language as designed. The [Blocks milestone](https://github.com/cadlo-lang/cadlo/milestone/5) delivers blocks, states, time, numeric types, tests and diagrams. Later milestones add the C backend, embedded maths and multi-rate entry points.
 
 ## Where Cadlo fits
 
