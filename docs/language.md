@@ -393,7 +393,7 @@ Blocks compile to the controller contract, so the interpreter, the Rust backend,
 
 **Run42.** The top-level block's ports are the controller interface. Their names and units are what the SysML v2 controller metadata maps to, and the controller protocol ([#1](https://github.com/cadlo-lang/cadlo/issues/1)) reports the block's ports, units and period so Run42 can check them against the model before a run. [#14](https://github.com/cadlo-lang/cadlo/issues/14) adds the reverse: generating a block's ports from a SysML v2 port definition.
 
-**Diagrams.** The editor draws the block diagram and each block's states from the checked block tree. The text stays the only source.
+**Diagrams.** The editor draws the block diagram and each block's states from the checked block tree. The text stays the only source. `cadlo diagram <source>` writes the same view as SVG, with the derived execution order on a composite block and priorities plus `*` transitions on a state machine. In VS Code, **Cadlo: Show Diagram** opens that view beside the source; selecting a block, port, state or transition jumps to its declaration, and the diagram redraws when the source changes.
 
 ## Tests and debugging
 

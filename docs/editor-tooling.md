@@ -1,6 +1,6 @@
 # Editor tooling
 
-> **Roadmap** ([roadmap](roadmap.md#later-conditions-for-embedded-adoption)): the first public release ships VS Code syntax highlighting; the language server below follows later.
+> **Roadmap** ([roadmap](roadmap.md#later-conditions-for-embedded-adoption)): the first public release ships VS Code syntax highlighting; the language server below follows later. The VS Code extension can already draw block and state diagrams from the checked source with `Cadlo: Show Diagram`.
 
 Build a Language Server Protocol (LSP) server after the first compile-and-replay milestone. The editor, command line, and interpreter should share the same parser, resolver, and type checker. A diagnostic should describe the same error regardless of where the user sees it. [Language Server Protocol specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
