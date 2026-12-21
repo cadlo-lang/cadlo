@@ -1,12 +1,14 @@
 {
   "name": "cadlo",
   "displayName": "Cadlo",
-  "description": "Syntax highlighting for the Cadlo language.",
+  "description": "Syntax highlighting and block diagrams for the Cadlo language.",
   "version": "0.1.0",
   "publisher": "Elan8",
   "license": "MIT",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:cadlo", "onCommand:cadlo.showDiagram"],
   "repository": {
     "type": "git",
     "url": "https://github.com/cadlo-lang/cadlo.git",
@@ -27,6 +29,31 @@
         "scopeName": "source.cadlo",
         "path": "./syntaxes/cadlo.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "cadlo.showDiagram",
+        "title": "Cadlo: Show Diagram"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "cadlo.showDiagram",
+          "when": "editorLangId == cadlo",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Cadlo",
+      "properties": {
+        "cadlo.executablePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the cadlo executable used to draw diagrams."
+        }
+      }
+    }
   }
 }

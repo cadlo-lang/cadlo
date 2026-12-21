@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod blocks;
+mod diagram;
 mod eval;
 mod fixed;
 mod generics;
@@ -16,6 +17,7 @@ mod syntax;
 mod testing;
 mod units;
 
+pub use diagram::{Document as Diagram, Location, Node as DiagramNode, View as DiagramView};
 pub use eval::Value;
 pub use fixed::Format;
 pub use host_runtime::CsvTable;
@@ -40,6 +42,35 @@ impl Program {
         Self::compile(path.as_ref(), Some((init, step)), None)
     }
 
+    /// Draw block and state diagrams from a checked source file.
+    pub fn diagram(path: impl AsRef<Path>, block: Option<&str>) -> Result<Diagram, String> {
+        diagram_source(path.as_ref(), None, block)
+    }
+
+    /// Draw diagrams from an unsaved editor buffer that still uses `path` for imports.
+    pub fn diagram_source(
+        path: impl AsRef<Path>,
+        text: Option<&str>,
+        block: Option<&str>,
+    ) -> Result<Diagram, String> {
+        crate::diagram_source(path.as_ref(), text, block)
+    }
+}
+
+/// Draw block and state diagrams from a checked source file or editor buffer.
+pub fn diagram_source(
+    path: &Path,
+    text: Option<&str>,
+    block: Option<&str>,
+) -> Result<Diagram, String> {
+    let mut project = project::Project::load_with_text(path, text)?;
+    crate::generics::specialize(&mut project).map_err(|error| project.render(error))?;
+    let tree =
+        crate::blocks::check_tree(&mut project, block).map_err(|error| project.render(error))?;
+    crate::diagram::build(&project, &tree, &path.display().to_string())
+}
+
+impl Program {
     /// Load a program, optionally selecting one exported block.
     pub fn load_controller_block(
         path: impl AsRef<Path>,

@@ -36,6 +36,7 @@ Usage:
   cadlo emit-rust <source.cadlo> [--output <library.rs>]
   cadlo compare <source.cadlo> [--types Name=Type] [--trace <inputs.csv>]
   cadlo plot <trace.csv> [--x <column>] [--series <column>]... [--output <plot.html|plot.svg>] [--no-open]
+  cadlo diagram <source.cadlo> [--block <name>] [--json] [--stdin] [--output <diagram.svg>]
 
 Supports typed controllers, local imports, thermal replay, and BLDC current-vector checks.";
 
@@ -75,6 +76,9 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
     match args {
         [command, options @ ..] if command == "compare" => compare_cli::run(options, stdout),
         [command, options @ ..] if command == "plot" => plot::run(options, stdout),
+        [command, source, options @ ..] if command == "diagram" => {
+            diagram_cli(source, options, stdout)
+        }
         [command, options @ ..] if command == "fmt" => fmt_cli::run(options, stdout),
         [command, source, options @ ..] if command == "test" => {
             test_cli::run(source, options, stdout)
@@ -155,6 +159,72 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
 
 fn read(path: &str) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))
+}
+
+fn diagram_cli(source: &str, options: &[String], stdout: &mut impl Write) -> Result<(), String> {
+    let mut block = None;
+    let mut json = false;
+    let mut stdin = false;
+    let mut output = None;
+    let mut index = 0;
+    while index < options.len() {
+        match options[index].as_str() {
+            "--block" => {
+                block = Some(
+                    options
+                        .get(index + 1)
+                        .ok_or("--block needs a name")?
+                        .as_str(),
+                );
+                index += 2;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            "--stdin" => {
+                stdin = true;
+                index += 1;
+            }
+            "--output" => {
+                output = Some(
+                    options
+                        .get(index + 1)
+                        .ok_or("--output needs a path")?
+                        .as_str(),
+                );
+                index += 2;
+            }
+            other => return Err(format!("unknown diagram option '{other}'")),
+        }
+    }
+    let text = if stdin {
+        let mut buffer = String::new();
+        io::Read::read_to_string(&mut io::stdin(), &mut buffer)
+            .map_err(|error| format!("stdin: {error}"))?;
+        Some(buffer)
+    } else {
+        None
+    };
+    let document = cadlo::diagram_source(Path::new(source), text.as_deref(), block)?;
+    let body = if json {
+        document.json()
+    } else {
+        document
+            .svg()
+            .ok_or("the checked source produced no diagram")?
+            .to_owned()
+    };
+    if let Some(path) = output {
+        fs::write(path, body.as_bytes()).map_err(|error| format!("{path}: {error}"))?;
+        writeln!(stdout, "{path}").map_err(|error| error.to_string())
+    } else {
+        write!(stdout, "{body}").map_err(|error| error.to_string())?;
+        if !body.ends_with('\n') {
+            writeln!(stdout).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 fn check_cli(source: &str, options: &[String], stdout: &mut impl Write) -> Result<(), String> {

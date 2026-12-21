@@ -39,7 +39,7 @@ Cadlo 0.1 is an early release. It runs on Linux x64 and Windows x64 and includes
 - `cadlo test` for tests written in Cadlo, run in the interpreter or as generated Rust, with identical verdicts.
 - `std.Control`, with saturation, PI with anti-windup, PID with a derivative filter, low-pass filtering and rate limiting.
 - Closed-loop examples against discrete-time thermal and DC-motor plants written in Cadlo.
-- Syntax highlighting for VS Code in [`editors/vscode`](editors/vscode).
+- Syntax highlighting and block diagrams for VS Code in [`editors/vscode`](editors/vscode).
 
 A C backend, embedded-compatible maths and code generation into real firmware are next. See the [roadmap](docs/roadmap.md). The language and its standard library can still change between 0.x releases.
 
@@ -59,6 +59,7 @@ The [getting-started guide](docs/getting-started.md) takes about 15 minutes: wri
 | `cadlo emit-rust FILE --output FILE.rs` | Generate a Rust library with the controller's `init` and `step`. |
 | `cadlo build FILE --output EXE` | Build a native executable from a program through Cargo. |
 | `cadlo plot TRACE.csv` | Plot a CSV trace as HTML or SVG. |
+| `cadlo diagram FILE` | Draw the block or state diagram of an exported block as SVG. Add `--json` for the editor view. |
 | `cadlo fmt --migrate PATH...` | Rewrite 0.1 sources (`end`, `function`, `x::T`, `Vec{F64, 3}`) to the current braces syntax, in place. Running it twice changes nothing. |
 
 Run `cadlo --help` for every option.

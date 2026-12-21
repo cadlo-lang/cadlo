@@ -12,30 +12,30 @@ pub struct Lowered {
 }
 
 #[derive(Clone)]
-struct Def {
-    file: usize,
-    module: Option<String>,
-    block: Block,
+pub(crate) struct Def {
+    pub(crate) file: usize,
+    pub(crate) module: Option<String>,
+    pub(crate) block: Block,
 }
 
 #[derive(Clone)]
-struct PortInfo {
-    name: String,
-    ty: TypeRef,
-    unit: Option<Unit>,
-    range: Option<(f64, f64)>,
-    default: Option<Expr>,
-    span: Span,
+pub(crate) struct PortInfo {
+    pub(crate) name: String,
+    pub(crate) ty: TypeRef,
+    pub(crate) unit: Option<Unit>,
+    pub(crate) range: Option<(f64, f64)>,
+    pub(crate) default: Option<Expr>,
+    pub(crate) span: Span,
 }
 
-struct Checked {
-    def: Def,
-    params: Vec<PortInfo>,
-    calibrations: Vec<PortInfo>,
-    inputs: Vec<PortInfo>,
-    outputs: Vec<PortInfo>,
-    vars: Vec<PortInfo>,
-    feedthrough: BTreeMap<String, BTreeSet<String>>,
+pub(crate) struct Checked {
+    pub(crate) def: Def,
+    pub(crate) params: Vec<PortInfo>,
+    pub(crate) calibrations: Vec<PortInfo>,
+    pub(crate) inputs: Vec<PortInfo>,
+    pub(crate) outputs: Vec<PortInfo>,
+    pub(crate) vars: Vec<PortInfo>,
+    pub(crate) feedthrough: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Clone)]
@@ -52,23 +52,29 @@ impl Checked {
             .any(|inputs| inputs.contains(input))
     }
 
-    fn has_feedthrough(&self) -> bool {
+    pub(crate) fn has_feedthrough(&self) -> bool {
         self.feedthrough.values().any(|inputs| !inputs.is_empty())
     }
 }
 
-struct Bound {
-    name: String,
-    key: String,
-    params: BTreeMap<String, Expr>,
-    calibrations: BTreeMap<String, Expr>,
-    span: Span,
+pub(crate) struct Bound {
+    pub(crate) name: String,
+    pub(crate) key: String,
+    pub(crate) params: BTreeMap<String, Expr>,
+    pub(crate) calibrations: BTreeMap<String, Expr>,
+    pub(crate) span: Span,
 }
 
 #[derive(Clone)]
-struct Endpoint {
-    instance: Option<String>,
-    port: String,
+pub(crate) struct Endpoint {
+    pub(crate) instance: Option<String>,
+    pub(crate) port: String,
+}
+
+pub(crate) struct Tree {
+    pub(crate) checked: BTreeMap<String, Checked>,
+    pub(crate) root_key: Option<String>,
+    pub(crate) period_text: Option<String>,
 }
 
 pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, Diagnostic> {
@@ -76,6 +82,66 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
         return Ok(Lowered {
             trace_names: Vec::new(),
             ranges: None,
+        });
+    }
+    let tree = check_tree(project, selected)?;
+    let chosen = tree
+        .root_key
+        .as_ref()
+        .and_then(|key| tree.checked.get(key))
+        .map(|item| item.def.block.name.text.clone());
+    let mut trace_names = Vec::new();
+    let mut ranges = None;
+    for (file, module, export) in all_exports(project) {
+        if file == 0 && chosen.as_deref() != Some(export.name.text.as_str()) {
+            continue;
+        }
+        let key = def_key(file, module.as_deref(), &export.name.text);
+        let item = tree.checked.get(&key).ok_or_else(|| {
+            Diagnostic::new(
+                "E0101",
+                export.name.span,
+                format!("unknown block '{}'", export.name.text),
+            )
+        })?;
+        let period = duration_ns(&export.period)?;
+        check_nested_after(project, &tree.checked, item, period)?;
+        if file == 0 {
+            trace_names = paths(project, &tree.checked, item, "")?;
+            ranges = Some(range_block(
+                project,
+                &tree.checked,
+                item,
+                "",
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                period,
+            )?);
+        }
+        emit(
+            project,
+            &tree.checked,
+            item,
+            period,
+            file,
+            module.as_deref(),
+        )?;
+    }
+    Ok(Lowered {
+        trace_names,
+        ranges,
+    })
+}
+
+pub(crate) fn check_tree(
+    project: &mut Project,
+    selected: Option<&str>,
+) -> Result<Tree, Diagnostic> {
+    if !has_blocks(project) {
+        return Ok(Tree {
+            checked: BTreeMap::new(),
+            root_key: None,
+            period_text: None,
         });
     }
     project
@@ -95,13 +161,14 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
 
     let root = root_exports(project);
     let chosen = choose_export(&root, selected)?;
-    let mut trace_names = Vec::new();
-    let mut ranges = None;
-    for (file, module, export) in all_exports(project) {
-        if file == 0 && chosen.as_deref() != Some(export.name.text.as_str()) {
-            continue;
-        }
-        let key = def_key(file, module.as_deref(), &export.name.text);
+    let mut root_key = None;
+    let mut period_text = None;
+    if let Some(name) = chosen {
+        let export = root
+            .iter()
+            .find(|export| export.name.text == name)
+            .expect("chosen export");
+        let key = root_export_key(project, export)?;
         let item = checked.get(&key).ok_or_else(|| {
             Diagnostic::new(
                 "E0101",
@@ -111,24 +178,64 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
         })?;
         let period = duration_ns(&export.period)?;
         check_nested_after(project, &checked, item, period)?;
-        if file == 0 {
-            trace_names = paths(project, &checked, item, "")?;
-            ranges = Some(range_block(
-                project,
-                &checked,
-                item,
-                "",
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                period,
-            )?);
-        }
-        emit(project, &checked, item, period, file, module.as_deref())?;
+        root_key = Some(key);
+        period_text = Some(project.slice(export.period.span));
     }
-    Ok(Lowered {
-        trace_names,
-        ranges,
+    Ok(Tree {
+        checked,
+        root_key,
+        period_text,
     })
+}
+
+fn root_export_key(project: &Project, export: &syntax::ExportBlock) -> Result<String, Diagnostic> {
+    if project.sources[0]
+        .ast
+        .root
+        .exports
+        .iter()
+        .any(|item| item.name.text == export.name.text)
+    {
+        return Ok(def_key(0, None, &export.name.text));
+    }
+    for module in &project.sources[0].ast.modules {
+        if module
+            .scope
+            .exports
+            .iter()
+            .any(|item| item.name.text == export.name.text)
+        {
+            return Ok(def_key(0, Some(&module.name.text), &export.name.text));
+        }
+    }
+    Err(Diagnostic::new(
+        "E0101",
+        export.name.span,
+        format!("unknown block '{}'", export.name.text),
+    ))
+}
+
+pub(crate) fn execution_order(
+    item: &Checked,
+    checked: &BTreeMap<String, Checked>,
+    bound: &[Bound],
+    links: &[(Endpoint, Endpoint, Span)],
+) -> Result<Vec<String>, Diagnostic> {
+    let order = schedule(item, checked, bound, links)?;
+    let delayed: Vec<_> = order
+        .iter()
+        .filter(|name| {
+            let instance = bound.iter().find(|item| item.name == **name).unwrap();
+            !checked[&instance.key].has_feedthrough()
+        })
+        .cloned()
+        .collect();
+    let direct: Vec<_> = order
+        .iter()
+        .filter(|name| !delayed.contains(name))
+        .cloned()
+        .collect();
+    Ok(direct.into_iter().chain(delayed).collect())
 }
 
 fn has_blocks(project: &Project) -> bool {
@@ -594,7 +701,7 @@ fn analyze_composite(
     Ok(())
 }
 
-fn bind_instances(
+pub(crate) fn bind_instances(
     project: &Project,
     checked: &BTreeMap<String, Checked>,
     item: &Checked,
@@ -742,7 +849,7 @@ fn bind_instance(
     })
 }
 
-fn connections(
+pub(crate) fn connections(
     item: &Checked,
     checked: &BTreeMap<String, Checked>,
     bound: &[Bound],

@@ -14,8 +14,8 @@ pub struct Source {
     pub imports: Vec<usize>,
     pub is_bundled: bool,
     pub label: String,
-    text: String,
-    offset: usize,
+    pub(crate) text: String,
+    pub(crate) offset: usize,
 }
 
 #[derive(Default)]
@@ -29,6 +29,11 @@ pub struct Project {
 
 impl Project {
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_with_text(path, None)
+    }
+
+    /// Load a project, optionally replacing the root file with an unsaved editor buffer.
+    pub fn load_with_text(path: &Path, text: Option<&str>) -> Result<Self, String> {
         let label = path.display().to_string();
         let canonical = path
             .canonicalize()
@@ -37,14 +42,54 @@ impl Project {
             root: canonical.clone(),
             ..Self::default()
         };
-        project.load_source(SourceKey::File(canonical), label)?;
+        project.load_source(SourceKey::File(canonical), label, text.map(str::to_owned))?;
         Ok(project)
+    }
+
+    pub(crate) fn locate(&self, span: syntax::Span) -> crate::diagram::Location {
+        let index = self
+            .sources
+            .partition_point(|source| source.offset <= span.start)
+            .saturating_sub(1);
+        let source = &self.sources[index];
+        let start = span.start.saturating_sub(source.offset);
+        let end = span
+            .end
+            .saturating_sub(source.offset)
+            .min(source.text.len());
+        let start = start.min(source.text.len());
+        crate::diagram::Location {
+            path: source.label.clone(),
+            bundled: source.is_bundled,
+            line: line_of(&source.text, start),
+            column: column_of(&source.text, start),
+            end_line: line_of(&source.text, end),
+            end_column: column_of(&source.text, end),
+        }
+    }
+
+    pub(crate) fn slice(&self, span: syntax::Span) -> String {
+        let index = self
+            .sources
+            .partition_point(|source| source.offset <= span.start)
+            .saturating_sub(1);
+        let source = &self.sources[index];
+        let start = span
+            .start
+            .saturating_sub(source.offset)
+            .min(source.text.len());
+        let end = span
+            .end
+            .saturating_sub(source.offset)
+            .min(source.text.len());
+        source.text[start..end].trim().to_owned()
     }
 
     pub fn ensure_std_time(&mut self) -> Result<(), String> {
         let time = self.load_source(
             SourceKey::Bundled(include_str!("../stdlib/Time.cadlo")),
             "std.Time".into(),
+            None,
         )?;
         for source in &mut self.sources {
             let has_blocks = !source.ast.root.blocks.is_empty()
@@ -86,7 +131,12 @@ impl Project {
         self.sources[index - 1].render(diagnostic)
     }
 
-    fn load_source(&mut self, key: SourceKey, label: String) -> Result<usize, String> {
+    fn load_source(
+        &mut self,
+        key: SourceKey,
+        label: String,
+        override_text: Option<String>,
+    ) -> Result<usize, String> {
         if let Some(&id) = self.files.get(&key) {
             if let Some(start) = self.active.iter().position(|&active| active == id) {
                 let chain = self.active[start..]
@@ -102,11 +152,12 @@ impl Project {
         if self.active.len() == 128 {
             return Err("import nesting limit exceeded".into());
         }
-        let text = match &key {
-            SourceKey::File(path) => {
+        let text = match (&key, override_text) {
+            (_, Some(text)) => text,
+            (SourceKey::File(path), None) => {
                 fs::read_to_string(path).map_err(|error| format!("{label}: {error}"))?
             }
-            SourceKey::Bundled(text) => (*text).to_owned(),
+            (SourceKey::Bundled(text), None) => (*text).to_owned(),
         };
         let offset = self
             .sources
@@ -136,7 +187,7 @@ impl Project {
             let (target, label) = resolve_import(&key, import).map_err(|message| {
                 self.sources[id].render(Diagnostic::new("E0110", span, message))
             })?;
-            let imported = self.load_source(target, label)?;
+            let imported = self.load_source(target, label, None)?;
             let module = &self.sources[id].ast.imports[index].module;
             if !self.sources[imported]
                 .ast
@@ -170,6 +221,25 @@ fn render(mut diagnostic: Diagnostic, offset: usize, label: &str, text: &str) ->
     diagnostic.span.start -= offset;
     diagnostic.span.end -= offset;
     diagnostic.render(label, text)
+}
+
+fn line_of(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count()
+        + 1
+}
+
+fn column_of(text: &str, offset: usize) -> usize {
+    let offset = offset.min(text.len());
+    text[..offset]
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .count()
+        + 1
 }
 
 fn resolve_import(owner: &SourceKey, import: &Import) -> Result<(SourceKey, String), String> {
