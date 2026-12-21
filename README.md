@@ -35,10 +35,11 @@ Cadlo covers the algorithm and logic layer of firmware, starting with mechatroni
 Cadlo 0.1 is an early release. It runs on Linux x64 and Windows x64 and includes:
 
 - A type checker for the [controller subset](docs/controller-subset.md): fixed-size data, no allocation, no unbounded loops, and one periodic `init`/`step` contract.
+- Blocks with typed ports, `connect`, named states, a declared sample period, generic numeric types, fixed point, calibration and port ranges.
 - An interpreter for fast iteration, and generated Rust from the same typed program.
 - `cadlo test` for tests written in Cadlo, run in the interpreter or as generated Rust, with identical verdicts.
-- `std.Control`, with saturation, PI with anti-windup, PID with a derivative filter, low-pass filtering and rate limiting.
-- Closed-loop examples against discrete-time thermal and DC-motor plants written in Cadlo.
+- `std.Control` and `std.Blocks`, with saturation, PI, filters, rate limiting, and the standard stimulus and arithmetic blocks.
+- Closed-loop examples against discrete-time thermal, DC-motor and BLDC plants written in Cadlo.
 - Syntax highlighting and block diagrams for VS Code in [`editors/vscode`](editors/vscode).
 
 A C backend, embedded-compatible maths and code generation into real firmware are next. See the [roadmap](docs/roadmap.md). The language and its standard library can still change between 0.x releases.
@@ -53,8 +54,9 @@ The [getting-started guide](docs/getting-started.md) takes about 15 minutes: wri
 
 | Command | What it does |
 | --- | --- |
-| `cadlo check FILE` | Type-check a program and its imports. Add `--controller` to check the controller subset. Add `--block NAME` when a source exports several blocks. |
-| `cadlo test FILE` | Run every `test` in the file and its imports, in the interpreter. Add `--native` to run them as generated Rust. |
+| `cadlo check FILE` | Type-check a program and its imports. Add `--controller` to check the controller subset. Add `--block NAME` when a source exports several blocks. With `--controller`, `--trace CSV` fills missing port ranges from a recorded trace and `--word I16\|I32\|I64` suggests a fixed-point fraction length per signal. |
+| `cadlo test FILE` | Run every `test` in the file and its imports, in the interpreter. Add `--native` to run them as generated Rust, and `--calibration NAME=VALUE` to override a calibration value. |
+| `cadlo compare FILE` | Replay the same inputs through the `F64` and the fixed-point instances of a controller and report the error per signal. `--types Name=Type` binds a type role, `--trace CSV` supplies the inputs. |
 | `cadlo run FILE` | Interpret a program's `main`. |
 | `cadlo emit-rust FILE --output FILE.rs` | Generate a Rust library with the controller's `init` and `step`. |
 | `cadlo build FILE --output EXE` | Build a native executable from a program through Cargo. |
