@@ -30,8 +30,8 @@ block Outer {
     input u: F64
     output y: F64
     block gain = Scale(k = 3.0)
-    connect u -> gain.u
-    connect gain.y -> y
+    connect u to gain.u
+    connect gain.y to y
 }
 
 export Outer every 10 ms

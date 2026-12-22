@@ -161,6 +161,11 @@ pub fn rewrite_after_expr(expr: &mut Expr, span: Span) {
                 rewrite_after_expr(item, span);
             }
         }
+        ExprKind::Matrix(rows) => {
+            for item in rows.iter_mut().flatten() {
+                rewrite_after_expr(item, span);
+            }
+        }
         ExprKind::Call(_, arguments) => {
             for (_, value) in arguments {
                 rewrite_after_expr(value, span);
@@ -585,6 +590,7 @@ fn check_after_shape(expr: &Expr) -> Result<(), Diagnostic> {
         ExprKind::Tuple(items) | ExprKind::Vector(items) => {
             items.iter().try_for_each(check_after_shape)
         }
+        ExprKind::Matrix(rows) => rows.iter().flatten().try_for_each(check_after_shape),
         ExprKind::Call(_, arguments) => arguments
             .iter()
             .try_for_each(|(_, value)| check_after_shape(value)),
@@ -620,6 +626,10 @@ fn check_after_expr(expr: &Expr, period_ns: i64) -> Result<(), Diagnostic> {
         }
         ExprKind::Tuple(items) | ExprKind::Vector(items) => items
             .iter()
+            .try_for_each(|item| check_after_expr(item, period_ns)),
+        ExprKind::Matrix(rows) => rows
+            .iter()
+            .flatten()
             .try_for_each(|item| check_after_expr(item, period_ns)),
         ExprKind::Call(_, arguments) => arguments
             .iter()

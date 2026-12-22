@@ -271,6 +271,7 @@ pub enum TypeRef {
     Apply(Name, Vec<TypeRef>),
     Tuple(Vec<TypeRef>),
     Vector(Box<TypeRef>, usize),
+    Matrix(Box<TypeRef>, usize, usize),
     List(Box<TypeRef>),
     Fixed { word: Name, frac: u32, span: Span },
 }
@@ -346,6 +347,7 @@ pub enum ExprKind {
     Unit(Box<Expr>, UnitAnn),
     Tuple(Vec<Expr>),
     Vector(Vec<Expr>),
+    Matrix(Vec<Vec<Expr>>),
     Index(Box<Expr>, Box<Expr>),
     Field(Box<Expr>, Name),
     Call(Name, Vec<(Option<Name>, Expr)>),
@@ -405,6 +407,7 @@ pub(crate) enum Kind<'a> {
     Export,
     Block,
     Connect,
+    To,
     Test,
     Assert,
     Fn,
@@ -484,6 +487,7 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     "export" => Kind::Export,
                     "block" => Kind::Block,
                     "connect" => Kind::Connect,
+                    "to" => Kind::To,
                     "test" => Kind::Test,
                     "assert" => Kind::Assert,
                     "fn" => Kind::Fn,
@@ -1363,7 +1367,14 @@ impl<'a> Parser<'a> {
     fn connect(&mut self) -> Parsed<Connect> {
         let start = self.take().span;
         let source = self.qualified_name()?;
-        self.expect(Kind::Arrow, "'->' between connected ports")?;
+        if self.at(Kind::Arrow) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "a connection is `connect <source> to <destination>`",
+            ));
+        }
+        self.expect(Kind::To, "'to' between connected ports")?;
         let destination = self.qualified_name()?;
         self.line_end()?;
         Ok(Connect {
@@ -1596,6 +1607,18 @@ impl<'a> Parser<'a> {
                     }
                     return Ok(TypeRef::List(Box::new(item)));
                 }
+                if name.text == "Mat" && matches!(parser.token().kind, Kind::Op(Binary::Lt)) {
+                    parser.eat_op(Binary::Lt);
+                    let item = parser.ty()?;
+                    parser.expect(Kind::Comma, "',' before the matrix row count")?;
+                    let rows = parser.positive_size("a positive matrix row count")?;
+                    parser.expect(Kind::Comma, "',' before the matrix column count")?;
+                    let cols = parser.positive_size("a positive matrix column count")?;
+                    if !parser.eat_op(Binary::Gt) {
+                        return Err(parser.expected("'>' after the matrix type"));
+                    }
+                    return Ok(TypeRef::Matrix(Box::new(item), rows, cols));
+                }
                 if name.text != "Vec" || !matches!(parser.token().kind, Kind::Op(Binary::Lt)) {
                     if matches!(parser.token().kind, Kind::Op(Binary::Lt)) {
                         let args = parser.type_args()?;
@@ -1606,21 +1629,7 @@ impl<'a> Parser<'a> {
                 parser.eat_op(Binary::Lt);
                 let item = parser.ty()?;
                 parser.expect(Kind::Comma, "',' before the vector length")?;
-                let size = parser.expect(Kind::Number(""), "a positive fixed vector length")?;
-                let Kind::Number(text) = size.kind else {
-                    unreachable!()
-                };
-                let length = text
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|length| *length > 0)
-                    .ok_or_else(|| {
-                        Diagnostic::new(
-                            "E0004",
-                            size.span,
-                            "expected a positive fixed vector length",
-                        )
-                    })?;
+                let length = parser.positive_size("a positive fixed vector length")?;
                 if !parser.eat_op(Binary::Gt) {
                     return Err(parser.expected("'>' after the vector type"));
                 }
@@ -1664,6 +1673,17 @@ impl<'a> Parser<'a> {
             result,
             body,
         })
+    }
+
+    fn positive_size(&mut self, message: &str) -> Parsed<usize> {
+        let size = self.expect(Kind::Number(""), message)?;
+        let Kind::Number(text) = size.kind else {
+            unreachable!()
+        };
+        text.parse::<usize>()
+            .ok()
+            .filter(|length| *length > 0)
+            .ok_or_else(|| Diagnostic::new("E0004", size.span, message))
     }
 
     fn list<T>(
@@ -2154,7 +2174,7 @@ impl<'a> Parser<'a> {
             }
             Kind::LeftBracket => {
                 self.take();
-                ExprKind::Vector(self.list(Kind::RightBracket, "']'", |parser| parser.expr(0))?)
+                self.bracket_literal()?
             }
             _ => return Err(self.expected("an expression")),
         };
@@ -2165,6 +2185,74 @@ impl<'a> Parser<'a> {
                 end: self.tokens[self.cursor - 1].span.end,
             },
         })
+    }
+
+    fn bracket_literal(&mut self) -> Parsed<ExprKind> {
+        self.lines();
+        if self.eat(Kind::RightBracket) {
+            return Ok(ExprKind::Vector(Vec::new()));
+        }
+        let first = self.expr(0)?;
+        if self.vector_literal_continues() {
+            let mut items = vec![first];
+            if self.eat(Kind::Comma) {
+                self.lines();
+                items.extend(self.list(Kind::RightBracket, "']'", |parser| parser.expr(0))?);
+            } else {
+                self.lines();
+                self.expect(Kind::RightBracket, "']'")?;
+            }
+            return Ok(ExprKind::Vector(items));
+        }
+        self.matrix_literal(first)
+    }
+
+    fn vector_literal_continues(&mut self) -> bool {
+        if self.at(Kind::Comma) || self.at(Kind::RightBracket) {
+            return true;
+        }
+        if !self.at(Kind::Newline) {
+            return false;
+        }
+        let saved = self.cursor;
+        self.lines();
+        let vector = self.at(Kind::Comma) || self.at(Kind::RightBracket);
+        self.cursor = saved;
+        vector
+    }
+
+    fn matrix_literal(&mut self, first: Expr) -> Parsed<ExprKind> {
+        let mut rows = vec![vec![first]];
+        loop {
+            let broke_row = self.skip_matrix_newlines();
+            if self.eat(Kind::RightBracket) {
+                return Ok(ExprKind::Matrix(rows));
+            }
+            if self.eat(Kind::Semicolon) {
+                self.skip_matrix_newlines();
+                if self.eat(Kind::RightBracket) {
+                    return Ok(ExprKind::Matrix(rows));
+                }
+                rows.push(Vec::new());
+                continue;
+            }
+            if broke_row && !rows.last().unwrap().is_empty() {
+                rows.push(Vec::new());
+            } else if !broke_row {
+                self.eat(Kind::Comma);
+                self.skip_matrix_newlines();
+            }
+            if self.at(Kind::RightBracket) || self.at(Kind::Semicolon) {
+                return Err(self.expected("a matrix entry"));
+            }
+            rows.last_mut().unwrap().push(self.expr(0)?);
+        }
+    }
+
+    fn skip_matrix_newlines(&mut self) -> bool {
+        let start = self.cursor;
+        self.lines();
+        self.cursor > start
     }
 
     fn argument(&mut self) -> Parsed<(Option<Name>, Expr)> {

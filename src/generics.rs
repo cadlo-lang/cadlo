@@ -256,6 +256,9 @@ fn resolve_map(ty: TypeRef, maps: &BTreeMap<String, TypeRef>) -> TypeRef {
                 .collect(),
         ),
         TypeRef::Vector(item, size) => TypeRef::Vector(Box::new(resolve_map(*item, maps)), size),
+        TypeRef::Matrix(item, rows, cols) => {
+            TypeRef::Matrix(Box::new(resolve_map(*item, maps)), rows, cols)
+        }
         TypeRef::List(item) => TypeRef::List(Box::new(resolve_map(*item, maps))),
         TypeRef::Fixed { word, frac, span } => TypeRef::Fixed { word, frac, span },
     }
@@ -364,7 +367,9 @@ fn type_label(ty: &TypeRef) -> String {
             }
             text
         }
-        TypeRef::Tuple(_) | TypeRef::Vector(_, _) | TypeRef::List(_) => "T".into(),
+        TypeRef::Tuple(_) | TypeRef::Vector(_, _) | TypeRef::Matrix(_, _, _) | TypeRef::List(_) => {
+            "T".into()
+        }
     }
 }
 
@@ -426,7 +431,9 @@ fn subst_type(ty: &mut TypeRef, map: &BTreeMap<String, TypeRef>) {
                 subst_type(arg, map);
             }
         }
-        TypeRef::Vector(item, _) | TypeRef::List(item) => subst_type(item, map),
+        TypeRef::Vector(item, _) | TypeRef::Matrix(item, _, _) | TypeRef::List(item) => {
+            subst_type(item, map)
+        }
         TypeRef::Fixed { .. } => {}
     }
 }
@@ -484,6 +491,11 @@ fn subst_expr(expr: &mut Expr, map: &BTreeMap<String, TypeRef>) {
         }
         ExprKind::Tuple(items) | ExprKind::Vector(items) => {
             for item in items {
+                subst_expr(item, map);
+            }
+        }
+        ExprKind::Matrix(rows) => {
+            for item in rows.iter_mut().flatten() {
                 subst_expr(item, map);
             }
         }
@@ -867,6 +879,11 @@ fn rewrite_expr(
                 *item = rewrite_expr(ctx, item, env, None)?;
             }
         }
+        ExprKind::Matrix(rows) => {
+            for item in rows.iter_mut().flatten() {
+                *item = rewrite_expr(ctx, item, env, None)?;
+            }
+        }
         ExprKind::After(inner) => {
             **inner = rewrite_expr(ctx, inner, env, None)?;
         }
@@ -995,6 +1012,11 @@ fn unify(
         }
         TypeRef::Vector(param, _) => {
             if let TypeRef::Vector(arg, _) = actual {
+                unify(param, arg, generic, inferred);
+            }
+        }
+        TypeRef::Matrix(param, _, _) => {
+            if let TypeRef::Matrix(arg, _, _) = actual {
                 unify(param, arg, generic, inferred);
             }
         }

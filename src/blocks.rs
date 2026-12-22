@@ -653,7 +653,9 @@ fn resolve_type(project: &Project, def: &Def, ty: &TypeRef) -> Result<(), Diagno
         TypeRef::Tuple(items) => items
             .iter()
             .try_for_each(|item| resolve_type(project, def, item)),
-        TypeRef::Vector(item, _) | TypeRef::List(item) => resolve_type(project, def, item),
+        TypeRef::Vector(item, _) | TypeRef::Matrix(item, _, _) | TypeRef::List(item) => {
+            resolve_type(project, def, item)
+        }
         TypeRef::Apply(name, _) => Err(Diagnostic::new(
             "E0101",
             name.span,
@@ -1076,6 +1078,7 @@ fn type_key(ty: &TypeRef) -> String {
             items.iter().map(type_key).collect::<Vec<_>>().join(",")
         ),
         TypeRef::Vector(item, size) => format!("Vec<{},{size}>", type_key(item)),
+        TypeRef::Matrix(item, rows, cols) => format!("Mat<{},{rows},{cols}>", type_key(item)),
         TypeRef::List(item) => format!("List<{}>", type_key(item)),
         TypeRef::Apply(name, args) => format!(
             "{}<{}>",
@@ -2282,6 +2285,20 @@ fn zero_value(
                 span,
             })
         }
+        TypeRef::Matrix(inner, rows, cols) => {
+            let mut matrix_rows = Vec::new();
+            for _ in 0..*rows {
+                let mut row = Vec::new();
+                for _ in 0..*cols {
+                    row.push(zero_value(project, item, inner, span)?);
+                }
+                matrix_rows.push(row);
+            }
+            Ok(Expr {
+                kind: ExprKind::Matrix(matrix_rows),
+                span,
+            })
+        }
         TypeRef::Apply(name, _) => Err(Diagnostic::new(
             "E0101",
             name.span,
@@ -2422,6 +2439,14 @@ fn zero(ty: &TypeRef, span: Span) -> Expr {
         },
         TypeRef::Vector(item, size) => Expr {
             kind: ExprKind::Vector((0..*size).map(|_| zero(item, span)).collect()),
+            span,
+        },
+        TypeRef::Matrix(item, rows, cols) => Expr {
+            kind: ExprKind::Matrix(
+                (0..*rows)
+                    .map(|_| (0..*cols).map(|_| zero(item, span)).collect())
+                    .collect(),
+            ),
             span,
         },
         TypeRef::Tuple(items) => Expr {
@@ -2571,6 +2596,11 @@ fn strip_units_in_expr(expr: &mut Expr) {
         }
         ExprKind::Tuple(items) | ExprKind::Vector(items) => {
             for item in items {
+                strip_units_in_expr(item);
+            }
+        }
+        ExprKind::Matrix(rows) => {
+            for item in rows.iter_mut().flatten() {
                 strip_units_in_expr(item);
             }
         }
@@ -2862,6 +2892,11 @@ fn expr_deps(expr: &Expr, deps: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet
             .iter()
             .flat_map(|item| expr_deps(item, deps))
             .collect(),
+        ExprKind::Matrix(rows) => rows
+            .iter()
+            .flatten()
+            .flat_map(|item| expr_deps(item, deps))
+            .collect(),
         ExprKind::Call(_, arguments) => arguments
             .iter()
             .flat_map(|(_, value)| expr_deps(value, deps))
@@ -3006,6 +3041,12 @@ fn expr_unit(expr: &Expr, units: &BTreeMap<String, Unit>) -> Result<Option<Unit>
         }
         ExprKind::Tuple(items) | ExprKind::Vector(items) => {
             for item in items {
+                expr_unit(item, units)?;
+            }
+            Ok(None)
+        }
+        ExprKind::Matrix(rows) => {
+            for item in rows.iter().flatten() {
                 expr_unit(item, units)?;
             }
             Ok(None)

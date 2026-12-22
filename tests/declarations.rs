@@ -58,9 +58,9 @@ test "supervisor latches a sensor fault" {
     block sensor = Blocks.Step(at = 10 s, before = true, after = false)
     block temp = Blocks.Constant(value = 300.0 [K])
 
-    connect enable.y -> dut.enable
-    connect sensor.y -> dut.sensor_ok
-    connect temp.y -> dut.temperature
+    connect enable.y to dut.enable
+    connect sensor.y to dut.sensor_ok
+    connect temp.y to dut.temperature
 
     run every 50 ms for 20 s
 
@@ -85,7 +85,7 @@ block Inner {
 block Outer {
     output y: F64
     block pi = Inner()
-    connect pi.y -> y
+    connect pi.y to y
 }
 
 test "inner integral is visible" {

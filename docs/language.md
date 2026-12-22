@@ -38,6 +38,7 @@ The numerical notation follows Julia and MATLAB, because that is where the famil
 | Loop | `for i in 1:n { ... }` |
 | Match | `match m { A => ..., B => ... }` |
 | Struct | `struct S { a: F64, b: I64 }` |
+| Connection | `connect source to destination` |
 | Statement end | newline; `;` optional between statements on one line |
 
 `fn` and `x: T` make parameters, block ports and struct fields read the same way. Type parameters use angle brackets because braces open bodies.
@@ -83,13 +84,13 @@ The trade-off is that the language supports fewer low-level memory patterns. Rus
 - Infer a local type on first assignment and check later assignments against it. Parameter and result annotations are independently optional. An annotation is a constraint on calls or results; it does not insert a conversion. A standalone export called from Rust or another host needs a fixed interface. If the compiler cannot determine a type it needs to execute or emit code, it reports which annotation is needed.
 - A vector literal such as `[0, 0, 0, 0, 0, 0]` has a fixed length. `values[1]` reads its first item, and `setindex(values, x, i)` returns a vector with one element replaced. Numeric vectors of the same shape add and subtract with `+` and `-`. `k * v` and `v * k` scale a vector, `v / k` divides a floating-point vector by a number, `dot(a, b)` is the inner product, `norm(v)` is the Euclidean length, and `min(v)` / `max(v)` reduce a numeric vector to one element.
 - Use one-based array indexing and inclusive ranges such as `1:n`. Check array bounds in Cadlo terms, then lower to zero-based offsets for Rust. An index of 0 is invalid. The virtual clock can still label its initial tick 0.
-- Column vectors and matrices such as `Vec<F64, 3>` and `Mat<F64, 3, 3>` have literals such as `[1.0, 2.0]` and `[1.0 0.1; 0.0 1.0]`. Use `*` for matrix products and scalar scaling, `.*` for elementwise multiplication, and `dot(a, b)` for a dot product. Dot operations accept same-shape operands or a scalar paired with an array; there is no implicit expansion of singleton dimensions.
+- Column vectors and matrices such as `Vec<F64, 3>` and `Mat<F64, 3, 3>` have literals such as `[1.0, 2.0]` and `[1.0 0.1; 0.0 1.0]`. Spaces or commas separate entries in a row, and `;` or a newline starts the next row. `A[1]` reads the first matrix row as a vector. Use `*` for matrix products, matrix-vector products and scalar scaling, and `dot(a, b)` for a vector dot product. Same-shape matrices add and subtract with `+` and `-`. A floating-point matrix divides by a number with `/`.
 - Check static dimensions at compile time. Dynamic shape checks return structured errors. For large arrays, specify views and preallocated destinations before introducing features that can hide allocation or aliasing.
 
 A state-space update reads like the equation:
 
 ```cadlo
-fn step(A, b, x, u) {
+fn step(A: Mat<F64, 2, 2>, b: Vec<F64, 2>, x: Vec<F64, 2>, u: F64) -> Vec<F64, 2> {
     return A * x + b * u
 }
 
@@ -99,7 +100,7 @@ x = [1.0, 0.0]
 next = step(A, b, x, 2.0)
 ```
 
-In the REPL this call infers a `Mat<F64, 2, 2>`, two `Vec<F64, 2>` values, and an `F64` scalar. The result is a `Vec<F64, 2>` with value `[1.0, 0.2]`. Calling the same source with a length-3 `x` produces a shape error before evaluation.
+This call uses a `Mat<F64, 2, 2>`, two `Vec<F64, 2>` values, and an `F64` scalar. The result is a `Vec<F64, 2>` with value `[1.0, 0.2]`. Calling the same source with a length-3 `x` produces a shape error before evaluation. The runnable [state-space example](../examples/numerical-comparison/cadlo/state_space_step.cadlo) checks the 100 ms sample that advances position 1.0 and velocity 0.5 under acceleration 2.0 to `[1.06, 0.70]`.
 
 ## Functions and modules
 
@@ -201,11 +202,11 @@ block HotendController {
     block pi = PI(kp = 2.0, ki = 0.1)
     block limit = Saturate(lower = 0.0 [W], upper = 40.0 [W])
 
-    connect setpoint.y -> error.a
-    connect temperature -> error.b
-    connect error.y -> pi.error
-    connect pi.command -> limit.u
-    connect limit.y -> heater
+    connect setpoint.y to error.a
+    connect temperature to error.b
+    connect error.y to pi.error
+    connect pi.command to limit.u
+    connect limit.y to heater
 }
 
 export HotendController every 50 ms
@@ -418,9 +419,9 @@ test "supervisor latches a sensor fault" {
     block sensor = Step(at = 10 s, before = true, after = false)
     block temp = Constant(value = 300.0 [K])
 
-    connect enable.y -> dut.enable
-    connect sensor.y -> dut.sensor_ok
-    connect temp.y -> dut.temperature
+    connect enable.y to dut.enable
+    connect sensor.y to dut.sensor_ok
+    connect temp.y to dut.temperature
 
     run every 50 ms for 20 s
 
@@ -437,8 +438,8 @@ test "hotend reaches 210 °C and holds it" {
     block controller = HotendController()
     block plant = ThermalMass(capacity = 18.0 [J/K], loss = 0.042 [W/K], ambient = 298.15 [K])
 
-    connect plant.temperature -> controller.temperature
-    connect controller.heater -> plant.power
+    connect plant.temperature to controller.temperature
+    connect controller.heater to plant.power
 
     run every 50 ms for 80 s
 

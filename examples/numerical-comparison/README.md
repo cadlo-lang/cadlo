@@ -1,6 +1,6 @@
 # Cadlo, Julia, and MATLAB examples
 
-These are two numerical control algorithms written against identical inputs. The Cadlo files illustrate the proposed syntax. Julia and MATLAB each have a runnable driver with assertions.
+These are two numerical control algorithms written against identical inputs. The Cadlo state-space file is runnable with `cadlo test`. The PI file still illustrates proposed syntax. Julia and MATLAB each have a runnable driver with assertions.
 
 | Algorithm | Cadlo | Julia | MATLAB |
 | --- | --- | --- | --- |
@@ -11,7 +11,7 @@ These are two numerical control algorithms written against identical inputs. The
 
 Advance position and velocity by one 100 ms sample, assuming acceleration stays constant during the sample. With initial position 1.0, initial velocity 0.5, and acceleration 2.0, the next state is position **1.06** and velocity **0.70**. All three versions write the update as `A * x + b * u`. Cadlo and Julia use `[a, b]` for a vector. MATLAB uses `[a; b]` to construct a column vector.
 
-At this call Cadlo would infer a `Mat<F64, 2, 2>`, two `Vec<F64, 2>` values and an `F64` scalar. Its proposed checker would diagnose a dimension mismatch at the call before evaluating the function.
+At this call Cadlo uses a `Mat<F64, 2, 2>`, two `Vec<F64, 2>` values and an `F64` scalar. The checker diagnoses a dimension mismatch at the call before evaluating the function. Run the Cadlo version with `cadlo test examples/numerical-comparison/cadlo/state_space_step.cadlo`.
 
 ## PI step with anti-windup
 
@@ -25,11 +25,12 @@ Take the previous integral, calculate the proportional term and a candidate inte
 
 Cadlo and Julia return the integral and command as a tuple and call `clamp`. MATLAB lists both outputs in the signature and uses `min(max(...))` for scalar clipping. Each implementation carries the integral as explicit state for replay. This PI example freezes integration based on a scalar output limit. The motor pilot applies a shared voltage limit across its two current axes.
 
-## Run the reference versions
+## Run the examples
 
 From the repository root:
 
 ```text
+cadlo test examples/numerical-comparison/cadlo/state_space_step.cadlo
 julia examples/numerical-comparison/julia/run_examples.jl
 matlab -batch "addpath('examples/numerical-comparison/matlab'); run_examples"
 ```

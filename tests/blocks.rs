@@ -10,8 +10,8 @@ block Scale {
     input u: F64
     output y: F64
     block gain = Blocks.Gain(k = 2.0)
-    connect u -> gain.u
-    connect gain.y -> y
+    connect u to gain.u
+    connect gain.y to y
 }
 
 export Scale every 10 ms
@@ -25,11 +25,11 @@ block Loop {
     block sum = Blocks.Sum()
     block left = Blocks.Gain(k = 1.0)
     block right = Blocks.Gain(k = 1.0)
-    connect u -> sum.a
-    connect right.y -> sum.b
-    connect sum.y -> left.u
-    connect left.y -> right.u
-    connect right.y -> y
+    connect u to sum.a
+    connect right.y to sum.b
+    connect sum.y to left.u
+    connect left.y to right.u
+    connect right.y to y
 }
 
 export Loop every 10 ms
@@ -42,9 +42,9 @@ block Loop {
     output y: F64
     block delay = Blocks.UnitDelay(initial = 0.0)
     block gain = Blocks.Gain(k = 1.0)
-    connect delay.y -> gain.u
-    connect gain.y -> delay.u
-    connect delay.y -> y
+    connect delay.y to gain.u
+    connect gain.y to delay.u
+    connect delay.y to y
 }
 
 export Loop every 10 ms
@@ -75,7 +75,7 @@ fn connection_errors_name_the_ports() {
     let scratch = Scratch::new();
     let unconnected = scratch.write(
         "open.cadlo",
-        "import std.Blocks\nblock Open {\n    output y: F64\n    block gain = Blocks.Gain(k = 1.0)\n    connect gain.y -> y\n}\nexport Open every 10 ms\n",
+        "import std.Blocks\nblock Open {\n    output y: F64\n    block gain = Blocks.Gain(k = 1.0)\n    connect gain.y to y\n}\nexport Open every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&unconnected).arg("--controller"));
     assert!(
@@ -85,14 +85,14 @@ fn connection_errors_name_the_ports() {
 
     let twice = scratch.write(
         "twice.cadlo",
-        "import std.Blocks\nblock Twice {\n    input u: F64\n    output y: F64\n    block gain = Blocks.Gain(k = 1.0)\n    connect u -> gain.u\n    connect u -> gain.u\n    connect gain.y -> y\n}\nexport Twice every 10 ms\n",
+        "import std.Blocks\nblock Twice {\n    input u: F64\n    output y: F64\n    block gain = Blocks.Gain(k = 1.0)\n    connect u to gain.u\n    connect u to gain.u\n    connect gain.y to y\n}\nexport Twice every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&twice).arg("--controller"));
     assert!(message.contains("two sources"), "{message}");
 
     let units = scratch.write(
         "units.cadlo",
-        "block Src {\n    output y: F64 [K]\n    step { y = 1.0 }\n}\nblock Dst {\n    input u: F64 [W]\n    output y: F64 [W]\n    step { y = u }\n}\nblock Units {\n    output heater: F64 [W]\n    block src = Src()\n    block dst = Dst()\n    connect src.y -> dst.u\n    connect dst.y -> heater\n}\nexport Units every 10 ms\n",
+        "block Src {\n    output y: F64 [K]\n    step { y = 1.0 }\n}\nblock Dst {\n    input u: F64 [W]\n    output y: F64 [W]\n    step { y = u }\n}\nblock Units {\n    output heater: F64 [W]\n    block src = Src()\n    block dst = Dst()\n    connect src.y to dst.u\n    connect dst.y to heater\n}\nexport Units every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&units).arg("--controller"));
     assert!(
@@ -102,10 +102,20 @@ fn connection_errors_name_the_ports() {
 
     let types = scratch.write(
         "types.cadlo",
-        "block Src {\n    output y: F64\n    step { y = 1.0 }\n}\nblock Dst {\n    input u: I64\n    output y: I64\n    step { y = u }\n}\nblock Types {\n    output y: I64\n    block src = Src()\n    block dst = Dst()\n    connect src.y -> dst.u\n    connect dst.y -> y\n}\nexport Types every 10 ms\n",
+        "block Src {\n    output y: F64\n    step { y = 1.0 }\n}\nblock Dst {\n    input u: I64\n    output y: I64\n    step { y = u }\n}\nblock Types {\n    output y: I64\n    block src = Src()\n    block dst = Dst()\n    connect src.y to dst.u\n    connect dst.y to y\n}\nexport Types every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&types).arg("--controller"));
     assert!(message.contains("types differ"), "{message}");
+
+    let arrow = scratch.write(
+        "arrow.cadlo",
+        "import std.Blocks\nblock Scale {\n    input u: F64\n    output y: F64\n    block gain = Blocks.Gain(k = 1.0)\n    connect u -> gain.u\n    connect gain.y to y\n}\nexport Scale every 10 ms\n",
+    );
+    let message = failure(cadlo().arg("check").arg(&arrow));
+    assert!(
+        message.contains("a connection is `connect <source> to <destination>`"),
+        "{message}"
+    );
 }
 
 #[test]

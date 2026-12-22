@@ -62,9 +62,9 @@ block Feedback {
     output y: F64
     block delay = Blocks.UnitDelay(initial = 0.0)
     block gain = Blocks.Gain(k = 1.0)
-    connect delay.y -> gain.u
-    connect gain.y -> delay.u
-    connect delay.y -> y
+    connect delay.y to gain.u
+    connect gain.y to delay.u
+    connect delay.y to y
 }
 export Feedback every 10 ms
 "#,

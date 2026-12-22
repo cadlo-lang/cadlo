@@ -17,6 +17,7 @@ pub enum Type {
     Enum(usize),
     Tuple(Vec<Type>),
     Vector(Box<Type>, usize),
+    Matrix(Box<Type>, usize, usize),
     List(Box<Type>),
 }
 
@@ -150,6 +151,7 @@ pub enum ExprKind {
     String(String),
     Tuple(Vec<Expr>),
     Vector(Vec<Expr>),
+    Matrix(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     SetIndex(Box<Expr>, Box<Expr>, Box<Expr>),
     Record(usize, Vec<(usize, Expr)>),
@@ -330,6 +332,19 @@ fn vector_numeric_item(ty: &Type) -> Option<&Type> {
     }
 }
 
+fn matrix_numeric_item(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Matrix(item, _, _) if matches!(item.as_ref(), Type::I64 | Type::F32 | Type::F64) => {
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
+fn is_matrix(ty: &Type) -> bool {
+    matches!(ty, Type::Matrix(_, _, _))
+}
+
 fn ordered_numeric(ty: &Type) -> bool {
     matches!(ty, Type::I64 | Type::F32 | Type::F64 | Type::Fixed(_))
 }
@@ -370,7 +385,7 @@ impl Program {
                 .all(|(_, ty)| self.is_copy(ty)),
             Type::Enum(index) => self.enums[*index].payloads.iter().all(Vec::is_empty),
             Type::Tuple(items) => items.iter().all(|ty| self.is_copy(ty)),
-            Type::Vector(item, _) => self.is_copy(item),
+            Type::Vector(item, _) | Type::Matrix(item, _, _) => self.is_copy(item),
             Type::Bool
             | Type::I64
             | Type::F32
@@ -484,7 +499,7 @@ impl Program {
                 .flatten()
                 .find_map(|ty| self.controller_host_type(ty)),
             Type::Tuple(items) => items.iter().find_map(|ty| self.controller_host_type(ty)),
-            Type::Vector(item, _) => self.controller_host_type(item),
+            Type::Vector(item, _) | Type::Matrix(item, _, _) => self.controller_host_type(item),
             Type::Bool
             | Type::I64
             | Type::F32
@@ -509,6 +524,9 @@ impl Program {
             Type::Record(index) => display_name(&self.records[*index].name).into(),
             Type::Enum(index) => display_name(&self.enums[*index].name).into(),
             Type::Vector(item, size) => format!("Vec<{}, {size}>", self.type_name(item)),
+            Type::Matrix(item, rows, cols) => {
+                format!("Mat<{}, {rows}, {cols}>", self.type_name(item))
+            }
             Type::List(item) => format!("List<{}>", self.type_name(item)),
             Type::Tuple(items) => {
                 let mut out = items
@@ -1126,6 +1144,11 @@ fn resolve_type(
             Box::new(resolve_type(item, scopes, namespace)?),
             *length,
         )),
+        syntax::TypeRef::Matrix(item, rows, cols) => Ok(Type::Matrix(
+            Box::new(resolve_type(item, scopes, namespace)?),
+            *rows,
+            *cols,
+        )),
         syntax::TypeRef::List(item) => {
             Ok(Type::List(Box::new(resolve_type(item, scopes, namespace)?)))
         }
@@ -1167,7 +1190,9 @@ fn type_dependencies(ty: &Type, record_count: usize, edges: &mut BTreeSet<usize>
                 type_dependencies(item, record_count, edges);
             }
         }
-        Type::Vector(item, _) => type_dependencies(item, record_count, edges),
+        Type::Vector(item, _) | Type::Matrix(item, _, _) => {
+            type_dependencies(item, record_count, edges)
+        }
         Type::Bool
         | Type::I64
         | Type::F32
@@ -1185,7 +1210,7 @@ fn contains_host_type(ty: &Type) -> bool {
     match ty {
         Type::String | Type::List(_) | Type::CsvTable => true,
         Type::Tuple(items) => items.iter().any(contains_host_type),
-        Type::Vector(item, _) => contains_host_type(item),
+        Type::Vector(item, _) | Type::Matrix(item, _, _) => contains_host_type(item),
         _ => false,
     }
 }
@@ -1718,21 +1743,71 @@ impl Checker<'_> {
                 let ty = Type::Vector(Box::new(first.ty.clone()), items.len());
                 (ExprKind::Vector(items), ty)
             }
+            E::Matrix(rows) => {
+                let row_count = rows.len();
+                let first_row = rows.first().ok_or_else(|| {
+                    Diagnostic::new("E0213", source.span, "empty matrix literals need a type")
+                })?;
+                let col_count = first_row.len();
+                if col_count == 0 {
+                    return Err(Diagnostic::new(
+                        "E0213",
+                        source.span,
+                        "empty matrix literals need a type",
+                    ));
+                }
+                for row in rows {
+                    if row.len() != col_count {
+                        return Err(Diagnostic::new(
+                            "E0213",
+                            source.span,
+                            format!(
+                                "matrix rows must have the same length, found {col_count} and {}",
+                                row.len()
+                            ),
+                        ));
+                    }
+                }
+                let mut items = Vec::with_capacity(row_count * col_count);
+                for row in rows {
+                    for item in row {
+                        items.push(self.expr(item, initialized)?);
+                    }
+                }
+                let first = &items[0];
+                for item in &items[1..] {
+                    self.require(item.span, &first.ty, &item.ty)?;
+                }
+                if !matches!(first.ty, Type::I64 | Type::F32 | Type::F64) {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        source.span,
+                        format!(
+                            "matrix literals need I64, F32 or F64 entries, found {}",
+                            self.program.type_name(&first.ty)
+                        ),
+                    ));
+                }
+                let ty = Type::Matrix(Box::new(first.ty.clone()), row_count, col_count);
+                (ExprKind::Matrix(items), ty)
+            }
             E::Index(base, index) => {
                 let base = self.expr(base, initialized)?;
-                let (item, length) = match &base.ty {
-                    Type::Vector(item, length) => (item, Some(*length)),
-                    Type::List(item) => (item, None),
+                let (length, ty) = match &base.ty {
+                    Type::Vector(item, length) => (Some(*length), (**item).clone()),
+                    Type::List(item) => (None, (**item).clone()),
+                    Type::Matrix(item, rows, cols) => {
+                        (Some(*rows), Type::Vector(item.clone(), *cols))
+                    }
                     _ => {
                         return Err(Diagnostic::new(
                             "E0213",
                             base.span,
-                            "indexing requires a vector or list",
+                            "indexing requires a vector, matrix or list",
                         ))
                     }
                 };
                 let index = self.index(index, length, initialized)?;
-                let ty = (**item).clone();
                 (ExprKind::Index(Box::new(base), Box::new(index)), ty)
             }
             E::Field(base, name) => {
@@ -1827,6 +1902,9 @@ impl Checker<'_> {
             E::Binary(op, left, right) => {
                 let mut checked_left = self.expr(left, initialized)?;
                 let mut checked_right = self.expr(right, initialized)?;
+                if is_matrix(&checked_left.ty) || is_matrix(&checked_right.ty) {
+                    return self.matrix_binary(*op, checked_left, checked_right, source.span);
+                }
                 if matches!(checked_left.ty, Type::Vector(_, _))
                     || matches!(checked_right.ty, Type::Vector(_, _))
                 {
@@ -2324,6 +2402,157 @@ impl Checker<'_> {
                 "E0201",
                 span,
                 "this operator is not defined for vectors",
+            )),
+        }
+    }
+
+    fn matrix_binary(
+        &mut self,
+        op: Binary,
+        mut left: Expr,
+        mut right: Expr,
+        span: Span,
+    ) -> Result<Expr, Diagnostic> {
+        match op {
+            Binary::Add | Binary::Sub => {
+                let Type::Matrix(item, rows, cols) = left.ty.clone() else {
+                    return Err(Diagnostic::new(
+                        "E0201",
+                        span,
+                        "matrix addition and subtraction need two matrices of the same shape",
+                    ));
+                };
+                if matrix_numeric_item(&left.ty).is_none() {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        span,
+                        format!(
+                            "matrix arithmetic is not provided by {}",
+                            self.program.type_name(&left.ty)
+                        ),
+                    ));
+                }
+                self.require(
+                    right.span,
+                    &Type::Matrix(item, rows, cols),
+                    &right.ty,
+                )?;
+                let ty = left.ty.clone();
+                Ok(Expr {
+                    kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                    ty,
+                    span,
+                })
+            }
+            Binary::Mul => {
+                if let (Type::Matrix(left_item, rows, inner), Type::Matrix(_, right_inner, cols)) =
+                    (left.ty.clone(), right.ty.clone())
+                {
+                    if inner != right_inner {
+                        return Err(Diagnostic::new(
+                            "E0213",
+                            span,
+                            format!(
+                                "matrix product needs a {rows} × {inner} matrix and a {right_inner} × {cols} matrix"
+                            ),
+                        ));
+                    }
+                    self.require(
+                        right.span,
+                        &Type::Matrix(left_item.clone(), right_inner, cols),
+                        &right.ty,
+                    )?;
+                    let Some(item) = matrix_numeric_item(&left.ty).cloned() else {
+                        return Err(Diagnostic::new(
+                            "E0222",
+                            span,
+                            format!(
+                                "matrix products are not provided by {}",
+                                self.program.type_name(&left.ty)
+                            ),
+                        ));
+                    };
+                    return Ok(Expr {
+                        kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                        ty: Type::Matrix(Box::new(item), rows, cols),
+                        span,
+                    });
+                }
+                if let (Type::Matrix(item, rows, cols), Type::Vector(_, length)) =
+                    (left.ty.clone(), right.ty.clone())
+                {
+                    if cols != length {
+                        return Err(Diagnostic::new(
+                            "E0213",
+                            span,
+                            format!(
+                                "a {rows} × {cols} matrix expects a vector of length {cols}, found {}",
+                                self.program.type_name(&right.ty)
+                            ),
+                        ));
+                    }
+                    self.require(right.span, &Type::Vector(item.clone(), cols), &right.ty)?;
+                    return Ok(Expr {
+                        kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                        ty: Type::Vector(item, rows),
+                        span,
+                    });
+                }
+                if matches!(left.ty, Type::Vector(_, _)) {
+                    return Err(Diagnostic::new(
+                        "E0201",
+                        span,
+                        "matrix-vector products use A * x with the matrix on the left",
+                    ));
+                }
+                if matches!(right.ty, Type::Matrix(_, _, _)) {
+                    std::mem::swap(&mut left, &mut right);
+                }
+                let Some(item) = matrix_numeric_item(&left.ty).cloned() else {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        span,
+                        format!(
+                            "matrix scaling is not provided by {}",
+                            self.program.type_name(&left.ty)
+                        ),
+                    ));
+                };
+                right = self.coerce(right, &item)?;
+                let ty = left.ty.clone();
+                Ok(Expr {
+                    kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                    ty,
+                    span,
+                })
+            }
+            Binary::Div => {
+                let Some(item) = matrix_numeric_item(&left.ty).cloned() else {
+                    return Err(Diagnostic::new(
+                        "E0201",
+                        span,
+                        "matrix division needs a matrix on the left and a number on the right",
+                    ));
+                };
+                if !matches!(item, Type::F32 | Type::F64) {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        span,
+                        "matrix division needs a floating-point matrix",
+                    ));
+                }
+                right = self.coerce(right, &item)?;
+                let ty = left.ty.clone();
+                Ok(Expr {
+                    kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                    ty,
+                    span,
+                })
+            }
+            _ => Err(Diagnostic::new(
+                "E0201",
+                span,
+                "this operator is not defined for matrices",
             )),
         }
     }
