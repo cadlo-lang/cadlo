@@ -33,10 +33,16 @@ fn specialize_scope(
     config: &BTreeMap<String, TypeRef>,
 ) -> Result<(), Diagnostic> {
     lower_export_usages(project, file, module.as_deref(), config)?;
+    // The usages to specialize: those of concrete blocks and tests first, then, as each generic
+    // block is instantiated, those of the new copy.
     let mut pending = Vec::new();
     {
         let scope = scope(project, file, module.as_deref());
-        for block in &scope.blocks {
+        for block in scope
+            .blocks
+            .iter()
+            .filter(|block| block.type_params.is_empty())
+        {
             for instance in &block.instances {
                 pending.push((block.name.text.clone(), instance.clone()));
             }
@@ -48,33 +54,11 @@ fn specialize_scope(
                 }
             }
         }
-        for export in &scope.exports {
-            if let Some(block) = scope
-                .blocks
-                .iter()
-                .find(|block| block.name.text == export.name.text)
-            {
-                if !block.type_params.is_empty() {
-                    pending.push((
-                        block.name.text.clone(),
-                        Instance {
-                            name: export.name.clone(),
-                            ty: export.name.clone(),
-                            type_args: block
-                                .type_params
-                                .iter()
-                                .map(|param| TypeRef::Named(param.name.clone()))
-                                .collect(),
-                            arguments: Vec::new(),
-                            span: export.span,
-                        },
-                    ));
-                }
-            }
-        }
     }
-    let mut specialized = BTreeMap::<String, Block>::new();
-    for (owner, instance) in pending {
+    let mut next = 0;
+    while next < pending.len() {
+        let (owner, instance) = pending[next].clone();
+        next += 1;
         let Some(target) = find_block(project, file, module.as_deref(), &instance.ty) else {
             continue;
         };
@@ -88,21 +72,20 @@ fn specialize_scope(
             }
             continue;
         }
-        let owner_block = scope(project, file, module.as_deref())
+        let args = resolve_args(&target, &instance, config)?;
+        let name = specialized_name(&target.name.text, &args);
+        let exists = scope(project, file, module.as_deref())
             .blocks
             .iter()
-            .find(|block| block.name.text == owner)
-            .cloned();
-        let mut maps = config.clone();
-        if let Some(owner_block) = &owner_block {
-            for (name, ty) in &owner_block.types {
-                maps.insert(name.text.clone(), ty.clone());
+            .any(|block| block.name.text == name);
+        if !exists {
+            let block = instantiate(&target, &args, &name)?;
+            for inner in &block.instances {
+                pending.push((name.clone(), inner.clone()));
             }
-        }
-        let args = resolve_args(&target, &instance, &maps)?;
-        let name = specialized_name(&target.name.text, &args);
-        if !specialized.contains_key(&name) {
-            specialized.insert(name.clone(), instantiate(&target, &args, &name)?);
+            scope_mut(project, file, module.as_deref())
+                .blocks
+                .push(block);
         }
         rewrite_instance(
             project,
@@ -113,74 +96,39 @@ fn specialize_scope(
             &name,
         );
     }
-    {
-        let scope = scope_mut(project, file, module.as_deref());
-        let exported = scope
-            .exports
-            .iter()
-            .map(|export| export.name.text.clone())
-            .collect::<Vec<_>>();
-        let public_generics = scope
+    let scope = scope_mut(project, file, module.as_deref());
+    let public_generics = scope
+        .blocks
+        .iter()
+        .filter(|block| {
+            !block.type_params.is_empty()
+                && scope.public.iter().any(|name| name.text == block.name.text)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    scope.blocks.retain(|block| block.type_params.is_empty());
+    for generic in public_generics {
+        if scope
             .blocks
             .iter()
-            .filter(|block| {
-                !block.type_params.is_empty()
-                    && scope.public.iter().any(|name| name.text == block.name.text)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        scope.blocks.retain(|block| block.type_params.is_empty());
-        for (name, mut block) in specialized {
-            if let Some(export) = exported
-                .iter()
-                .find(|export| name == **export || name.starts_with(&format!("{export}_")))
-            {
-                if name.starts_with(&format!("{export}_"))
-                    && !scope
-                        .blocks
-                        .iter()
-                        .any(|existing| existing.name.text == *export)
-                {
-                    block.name.text = export.clone();
-                    for other in scope.blocks.iter_mut() {
-                        for instance in &mut other.instances {
-                            if instance.ty.text == name {
-                                instance.ty.text = export.clone();
-                            }
-                        }
-                    }
-                }
-            }
-            if scope
-                .blocks
-                .iter()
-                .any(|existing| existing.name.text == block.name.text)
-            {
-                continue;
-            }
-            scope.blocks.push(block);
+            .any(|existing| existing.name.text == generic.name.text)
+        {
+            continue;
         }
-        for generic in public_generics {
-            if scope
-                .blocks
-                .iter()
-                .any(|existing| existing.name.text == generic.name.text)
-            {
-                continue;
-            }
-            let args = generic
-                .type_params
-                .iter()
-                .map(|param| {
+        let args = generic
+            .type_params
+            .iter()
+            .map(|param| {
+                param.default.clone().unwrap_or_else(|| {
                     TypeRef::Named(Name {
                         text: "F64".into(),
                         span: param.name.span,
                     })
                 })
-                .collect::<Vec<_>>();
-            if let Ok(block) = instantiate(&generic, &args, &generic.name.text) {
-                scope.blocks.push(block);
-            }
+            })
+            .collect::<Vec<_>>();
+        if let Ok(block) = instantiate(&generic, &args, &generic.name.text) {
+            scope.blocks.push(block);
         }
     }
     Ok(())
@@ -199,17 +147,24 @@ fn lower_export_usages(
     let exports = scope(project, file, module).exports.clone();
     let mut lowered = Vec::new();
     for mut export in exports {
-        let plain = export.ty.text == export.name.text
+        let same_name = export.ty.text == export.name.text;
+        let generic_target = scope(project, file, module)
+            .blocks
+            .iter()
+            .any(|block| block.name.text == export.ty.text && !block.type_params.is_empty());
+        let plain = same_name
             && export.type_args.is_empty()
-            && export.arguments.is_empty();
+            && export.arguments.is_empty()
+            && !generic_target;
         if plain {
             lowered.push(export);
             continue;
         }
         let existing = &scope(project, file, module).blocks;
-        if existing
-            .iter()
-            .any(|block| block.name.text == export.name.text)
+        if !(same_name && generic_target)
+            && existing
+                .iter()
+                .any(|block| block.name.text == export.name.text)
         {
             return Err(Diagnostic::new(
                 "E0101",
@@ -253,11 +208,15 @@ fn lower_export_usages(
                 arguments: Vec::new(),
                 span: export.span,
             };
-            let mut maps = config.clone();
-            for (name, ty) in &target.types {
-                maps.insert(name.text.clone(), ty.clone());
+            let mut args = resolve_args(&target, &instance, config)?;
+            // A type bound outside the source (`[types]` in Cadlo.toml, `compare --types`)
+            // replaces the exported usage's argument for the parameter of that name.
+            for (param, arg) in target.type_params.iter().zip(&mut args) {
+                if let Some(ty) = config.get(&param.name.text) {
+                    check_bound(param.bound.text.as_str(), ty, export.span)?;
+                    *arg = ty.clone();
+                }
             }
-            let args = resolve_args(&target, &instance, &maps)?;
             let mut block = instantiate(&target, &args, &export.name.text)?;
             block.name = export.name.clone();
             block
@@ -286,7 +245,11 @@ fn lower_export_usages(
             };
             param.default = Some(value.clone());
         }
-        scope_mut(project, file, module).blocks.push(block);
+        let blocks = &mut scope_mut(project, file, module).blocks;
+        if same_name && generic_target {
+            blocks.retain(|existing| existing.name.text != export.name.text);
+        }
+        blocks.push(block);
         export.ty = export.name.clone();
         export.type_args.clear();
         export.arguments.clear();
@@ -302,28 +265,19 @@ fn resolve_args(
     maps: &BTreeMap<String, TypeRef>,
 ) -> Result<Vec<TypeRef>, Diagnostic> {
     let mut args = instance.type_args.clone();
-    if args.is_empty() {
-        for param in &target.type_params {
-            if let Some(ty) = maps.get(&param.name.text) {
-                args.push(ty.clone());
+    let given = args.len();
+    if given <= target.type_params.len() {
+        for param in &target.type_params[given..] {
+            let value = param
+                .default
+                .clone()
+                .or_else(|| infer_block_arg(target, instance, &param.name.text))
+                .or_else(|| (given == 0).then(|| named("F64", instance.span)));
+            match value {
+                Some(value) => args.push(value),
+                None => break,
             }
         }
-    }
-    if args.is_empty() {
-        for param in &target.type_params {
-            if let Some(inferred) = infer_block_arg(target, instance, &param.name.text) {
-                args.push(inferred);
-            }
-        }
-    }
-    if args.is_empty() {
-        args.resize(
-            target.type_params.len(),
-            TypeRef::Named(Name {
-                text: "F64".into(),
-                span: instance.span,
-            }),
-        );
     }
     if args.len() != target.type_params.len() {
         return Err(Diagnostic::new(
@@ -500,6 +454,14 @@ fn subst_block(block: &mut Block, map: &BTreeMap<String, TypeRef>) {
         }
         if let Some(default) = &mut port.default {
             subst_expr(default, map);
+        }
+    }
+    for instance in &mut block.instances {
+        for ty in &mut instance.type_args {
+            subst_type(ty, map);
+        }
+        for (_, value) in &mut instance.arguments {
+            subst_expr(value, map);
         }
     }
     if let Some(init) = &mut block.init {
@@ -1408,10 +1370,7 @@ fn apply_scope_maps(
 ) {
     let scope = scope_mut(project, file, module.as_deref());
     for block in &mut scope.blocks {
-        let mut maps = config.clone();
-        for (name, ty) in &block.types {
-            maps.insert(name.text.clone(), ty.clone());
-        }
+        let maps = config.clone();
         subst_block(block, &maps);
         for instance in &mut block.instances {
             instance.type_args = instance

@@ -14,10 +14,7 @@ import std.Blocks
 module ThermalController {
     public Controller, State, Input, init, step
 
-    block def Controller {
-        types {
-            Signal = F64
-        }
+    block def Controller<Signal: Real = F64> {
         input temperature_c: Signal
         input setpoint_c: Signal
         output heater: Signal

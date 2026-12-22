@@ -513,9 +513,6 @@ fn reject_host_toml(path: &Path) -> Result<(), String> {
             }
         }
     }
-    if table.get("types").and_then(toml::Value::as_table).is_some() {
-        exports.push("a `types { }` map or `[types]` in Cadlo.toml".into());
-    }
     exports.sort();
     exports.dedup();
     let hint = if exports.is_empty() {

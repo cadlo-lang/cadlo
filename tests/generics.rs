@@ -23,10 +23,7 @@ fn one_pi_block_builds_as_f64_and_f32() {
     for (label, ty, dt) in [("f64", "F64", 1.0), ("f32", "F32", 1.0)] {
         let scratch = Scratch::new();
         let source = format!(
-            "{PI}block def Controller {{
-    types {{
-        Signal = {ty}
-    }}
+            "{PI}block def Controller<Signal: Real = {ty}> {{
     input error: {ty}
     output command: {ty}
     block pi: PI<Signal>(kp = 0.2, ki = 0.1)

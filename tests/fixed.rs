@@ -11,7 +11,7 @@ const HOTEND: &str = include_str!("../examples/thermal/hotend.cadlo");
 fn hotend_runs_as_fixed_i32_16_in_both_backends() {
     let scratch = Scratch::new();
     let float_path = scratch.write("hotend.cadlo", HOTEND);
-    let fixed_source = HOTEND.replace("Signal = F64", "Signal = Fixed<I32, 16>");
+    let fixed_source = HOTEND.replace("Signal: Real = F64", "Signal: Real = Fixed<I32, 16>");
     let fixed_path = scratch.write("hotend_fixed.cadlo", &fixed_source);
 
     let float = Program::load_controller(&float_path, "init", "step").unwrap();
