@@ -34,10 +34,19 @@
       }
     },
     {
-      "match": "\\b(block)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "match": "\\b(block)\\s+(def)\\s+([A-Za-z_][A-Za-z_0-9]*)",
       "captures": {
         "1": { "name": "keyword.declaration.cadlo" },
-        "2": { "name": "entity.name.type.cadlo" }
+        "2": { "name": "keyword.declaration.cadlo" },
+        "3": { "name": "entity.name.type.cadlo" }
+      }
+    },
+    {
+      "match": "\\b(block)\\s+([a-z_][A-Za-z_0-9]*)\\s*:\\s*([A-Za-z_][A-Za-z_0-9.]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.cadlo" },
+        "2": { "name": "variable.other.cadlo" },
+        "3": { "name": "entity.name.type.cadlo" }
       }
     },
     { "name": "keyword.control.cadlo", "match": "\\b(?:return|if|else|for|in|match|and|or|not)\\b" },

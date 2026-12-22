@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PI: &str = "\
-block PI<T: Real> {
+block def PI<T: Real> {
     param kp: T
     param ki: T
     input error: T
@@ -23,17 +23,17 @@ fn one_pi_block_builds_as_f64_and_f32() {
     for (label, ty, dt) in [("f64", "F64", 1.0), ("f32", "F32", 1.0)] {
         let scratch = Scratch::new();
         let source = format!(
-            "{PI}block Controller {{
+            "{PI}block def Controller {{
     types {{
         Signal = {ty}
     }}
     input error: {ty}
     output command: {ty}
-    block pi = PI<Signal>(kp = 0.2, ki = 0.1)
+    block pi: PI<Signal>(kp = 0.2, ki = 0.1)
     connect error to pi.error
     connect pi.command to command
 }}
-export Controller every 1 s
+export block controller: Controller every 1 s
 "
         );
         let path = scratch.write("pi.cadlo", &source);
@@ -94,7 +94,7 @@ fn type_map_in_cadlo_toml_selects_f32() {
     let path = scratch.write(
         "pi.cadlo",
         &format!(
-            "{PI}export PI every 1 s
+            "{PI}export block p_i: PI every 1 s
 "
         ),
     );

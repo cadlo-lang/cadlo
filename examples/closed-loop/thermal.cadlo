@@ -47,7 +47,7 @@ fn main(args: List<String>) -> I64 {
 }
 
 # Outputs follow the stored temperature, so the closed loop with the controller is not algebraic.
-block HeaterPlant {
+block def HeaterPlant {
     input heater: F64
     output temperature_c: F64 = 20.0
     var temperature: F64 = 20.0
@@ -59,9 +59,9 @@ block HeaterPlant {
 }
 
 test "thermal closed loop follows the first samples and settles" {
-    block controller = ThermalController.Controller()
-    block plant = HeaterPlant()
-    block setpoint = Blocks.Constant(value = 30.0)
+    block controller: ThermalController.Controller
+    block plant: HeaterPlant
+    block setpoint: Blocks.Constant(value = 30.0)
 
     connect plant.temperature_c to controller.temperature_c
     connect setpoint.y to controller.setpoint_c

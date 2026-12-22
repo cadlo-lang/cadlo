@@ -26,7 +26,7 @@ fn a_composite_diagram_shows_the_derived_execution_order() {
     let instance = view
         .nodes
         .iter()
-        .find(|node| node.id == "instance:HotendController.error")
+        .find(|node| node.id == "instance:hotend_controller.error")
         .unwrap();
     assert_eq!(instance.location.line, 11);
 }
@@ -41,7 +41,7 @@ fn connections_to_different_block_inputs_end_at_different_ports() {
         .remove(0)
         .svg;
     let endpoint = |index| {
-        let edge_id = format!("data-id=\"connect:HotendController.{index}\"");
+        let edge_id = format!("data-id=\"connect:hotend_controller.{index}\"");
         let (_, group) = svg.split_once(&edge_id).unwrap();
         let (_, path) = group.split_once("d=\"").unwrap();
         let (coordinates, _) = path.split_once('"').unwrap();
@@ -58,21 +58,21 @@ fn a_feedback_loop_with_fanout_draws_every_connection() {
     let path = scratch.write(
         "feedback.cadlo",
         r#"import std.Blocks
-block Feedback {
+block def Feedback {
     output y: F64
-    block delay = Blocks.UnitDelay(initial = 0.0)
-    block gain = Blocks.Gain(k = 1.0)
+    block delay: Blocks.UnitDelay(initial = 0.0)
+    block gain: Blocks.Gain(k = 1.0)
     connect delay.y to gain.u
     connect gain.y to delay.u
     connect delay.y to y
 }
-export Feedback every 10 ms
+export block feedback: Feedback every 10 ms
 "#,
     );
     let document = cadlo::Program::diagram(&path, None).unwrap();
     let svg = document.svg().unwrap();
     for index in 0..3 {
-        let edge_id = format!("data-id=\"connect:Feedback.{index}\"");
+        let edge_id = format!("data-id=\"connect:feedback.{index}\"");
         let (_, edge) = svg.split_once(&edge_id).unwrap();
         assert!(edge.split_once("</g>").unwrap().0.contains("<path d="));
     }
@@ -110,7 +110,7 @@ fn a_state_diagram_shows_priorities_and_star_transitions() {
     let state = view
         .nodes
         .iter()
-        .find(|node| node.id == "state:HeaterSupervisor.Heating")
+        .find(|node| node.id == "state:heater_supervisor.Heating")
         .unwrap();
     assert_eq!(state.location.line, 12);
     let star = view
@@ -268,7 +268,7 @@ fn drive_test_diagram_links_composition_to_nested_statechart() {
 fn an_unsaved_buffer_redraws_the_diagram() {
     let scratch = Scratch::new();
     let path = scratch.write("hotend.cadlo", HOTEND);
-    let edited = HOTEND.replace("block pi = Blocks.PI", "block loop = Blocks.PI");
+    let edited = HOTEND.replace("block pi: Blocks.PI", "block loop: Blocks.PI");
     let edited = edited
         .replace("pi.error", "loop.error")
         .replace("pi.command", "loop.command");
@@ -300,8 +300,8 @@ fn cadlo_diagram_stdin_uses_the_editor_buffer() {
     let scratch = Scratch::new();
     let path = scratch.write("hotend.cadlo", HOTEND);
     let edited = HOTEND.replace(
-        "block error = Blocks.Difference",
-        "block delta = Blocks.Difference",
+        "block error: Blocks.Difference",
+        "block delta: Blocks.Difference",
     );
     let edited = edited
         .replace("error.a", "delta.a")

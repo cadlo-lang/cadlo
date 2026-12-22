@@ -120,9 +120,17 @@ pub struct Period {
     pub value: Expr,
 }
 
+/// A block definition name, its type arguments and its parameter bindings.
+type UsageTail = (Name, Vec<TypeRef>, Vec<(Option<Name>, Expr)>);
+
 #[derive(Clone, Debug)]
 pub struct ExportBlock {
+    /// The usage name, such as `controller` in `export block controller: Controller every 1 ms`.
     pub name: Name,
+    /// The block definition, its type arguments and its parameter bindings.
+    pub ty: Name,
+    pub type_args: Vec<TypeRef>,
+    pub arguments: Vec<(Option<Name>, Expr)>,
     pub period: Expr,
     pub span: Span,
 }
@@ -355,6 +363,7 @@ pub enum ExprKind {
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     After(Box<Expr>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
     Approx {
         left: Box<Expr>,
         right: Box<Expr>,
@@ -382,6 +391,9 @@ pub enum Binary {
     Sub,
     Mul,
     Div,
+    /// `.*` and `./`: element by element, for vectors and matrices of one shape.
+    ElMul,
+    ElDiv,
 }
 
 /// Tokens of the Cadlo lexer.
@@ -439,6 +451,9 @@ pub(crate) enum Kind<'a> {
     Assign,
     Not,
     Approx,
+    Caret,
+    /// `+=`, `-=`, `*=` and `/=`.
+    OpAssign(Binary),
     Op(Binary),
 }
 
@@ -566,6 +581,12 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     ('=', Some('=')) => Some(Kind::Op(Binary::Eq)),
                     ('!', Some('=')) => Some(Kind::Op(Binary::Ne)),
                     ('~', Some('=')) => Some(Kind::Approx),
+                    ('+', Some('=')) => Some(Kind::OpAssign(Binary::Add)),
+                    ('-', Some('=')) => Some(Kind::OpAssign(Binary::Sub)),
+                    ('*', Some('=')) => Some(Kind::OpAssign(Binary::Mul)),
+                    ('/', Some('=')) => Some(Kind::OpAssign(Binary::Div)),
+                    ('.', Some('*')) => Some(Kind::Op(Binary::ElMul)),
+                    ('.', Some('/')) => Some(Kind::Op(Binary::ElDiv)),
                     ('&', Some('&')) => Some(Kind::Op(Binary::And)),
                     ('|', Some('|')) => Some(Kind::Op(Binary::Or)),
                     _ => None,
@@ -593,6 +614,7 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                         '-' => Kind::Op(Binary::Sub),
                         '*' => Kind::Op(Binary::Mul),
                         '/' => Kind::Op(Binary::Div),
+                        '^' => Kind::Caret,
                         _ => {
                             diagnostics.push(Diagnostic::new(
                                 "E0001",
@@ -973,13 +995,26 @@ impl<'a> Parser<'a> {
 
     fn export_block(&mut self) -> Parsed<ExportBlock> {
         let start = self.take().span;
+        if !self.at(Kind::Block) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "an export is a block usage: write `export block name: Definition every 1 ms`",
+            ));
+        }
+        self.take();
         let name = self.name()?;
+        self.expect(
+            Kind::Colon,
+            "':' and the block definition after the usage name",
+        )?;
+        let (ty, type_args, arguments) = self.usage_tail()?;
         let every = self.name()?;
         if every.text != "every" {
             return Err(Diagnostic::new(
                 "E0002",
                 every.span,
-                "expected `every` and a duration, such as `export HotendController every 50 ms`",
+                "expected `every` and a duration, such as `export block hotend: HotendController every 50 ms`",
             ));
         }
         let period = self.expr(0)?;
@@ -990,12 +1025,41 @@ impl<'a> Parser<'a> {
                 end: period.span.end,
             },
             name,
+            ty,
+            type_args,
+            arguments,
             period,
         })
     }
 
+    /// The part of a block usage after the colon: `Definition<Types>(parameters)`. The
+    /// parentheses are optional when there is nothing to bind.
+    fn usage_tail(&mut self) -> Parsed<UsageTail> {
+        let ty = self.qualified_name()?;
+        let type_args = self.type_args()?;
+        let arguments = if self.eat(Kind::Open) {
+            self.list(Kind::Close, "')'", Self::argument)?
+        } else {
+            Vec::new()
+        };
+        Ok((ty, type_args, arguments))
+    }
+
     fn block_decl(&mut self) -> Parsed<Block> {
         let start = self.take().span;
+        if !self.at_name("def")
+            || !matches!(
+                self.tokens.get(self.cursor + 1).map(|token| token.kind),
+                Some(Kind::Name(_))
+            )
+        {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "a block definition is `block def Name { ... }`; a usage is `block name: Definition`, and a module exports one with `export block name: Definition every 1 ms`",
+            ));
+        }
+        self.take();
         let name = self.name()?;
         let type_params = self.type_params()?;
         self.expect(Kind::LeftBrace, "'{' after the block name")?;
@@ -1230,7 +1294,9 @@ impl<'a> Parser<'a> {
 
     /// Whether the current name is being assigned to, so it is a local and not a keyword.
     fn assignment_follows(&self) -> bool {
-        self.next_is(Kind::Assign) || self.next_is(Kind::Comma)
+        self.next_is(Kind::Assign)
+            || self.next_is(Kind::Comma)
+            || self.next_is(Kind::OpAssign(Binary::Add))
     }
 
     /// Whether what follows a contextual word starts an expression (a time or a name), as in
@@ -1301,16 +1367,23 @@ impl<'a> Parser<'a> {
     fn instance(&mut self) -> Parsed<Instance> {
         let start = self.take().span;
         let name = self.name()?;
-        self.expect(Kind::Assign, "'=' after the instance name")?;
-        let ty = self.qualified_name()?;
-        let type_args = self.type_args()?;
-        self.expect(Kind::Open, "'(' after the block type")?;
-        let arguments = self.list(Kind::Close, "')'", Self::argument)?;
+        if self.at(Kind::Assign) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "a block usage is `block name: Definition<Types>(parameters)`, with a colon",
+            ));
+        }
+        self.expect(
+            Kind::Colon,
+            "':' and the block definition after the usage name",
+        )?;
+        let (ty, type_args, arguments) = self.usage_tail()?;
         if self.at_name("every") {
             return Err(Diagnostic::new(
                 "E0002",
                 self.token().span,
-                "instances at other rates come with multi-rate entry points",
+                "usages at other rates come with multi-rate entry points",
             ));
         }
         self.line_end()?;
@@ -1762,7 +1835,7 @@ impl<'a> Parser<'a> {
         if matches!(self.token().kind, Kind::Name("while"))
             && !matches!(
                 self.tokens.get(self.cursor + 1).map(|token| token.kind),
-                Some(Kind::Assign | Kind::Comma)
+                Some(Kind::Assign | Kind::Comma | Kind::OpAssign(_))
             )
         {
             return Err(Diagnostic::new(
@@ -1787,10 +1860,31 @@ impl<'a> Parser<'a> {
         } else if self.at(Kind::Name(""))
             && matches!(
                 self.tokens.get(self.cursor + 1).map(|token| token.kind),
-                Some(Kind::Assign | Kind::Comma)
+                Some(Kind::Assign | Kind::Comma | Kind::OpAssign(_))
             )
         {
             let mut names = vec![self.name()?];
+            if let Kind::OpAssign(op) = self.token().kind {
+                self.take();
+                let value = self.expr(0)?;
+                let target = names.remove(0);
+                let span = Span {
+                    start: target.span.start,
+                    end: value.span.end,
+                };
+                let current = Expr {
+                    kind: ExprKind::Name(target.clone()),
+                    span: target.span,
+                };
+                self.line_end()?;
+                return Ok(Stmt::Assign(
+                    vec![target],
+                    Expr {
+                        kind: ExprKind::Binary(op, Box::new(current), Box::new(value)),
+                        span,
+                    },
+                ));
+            }
             while self.eat(Kind::Comma) {
                 names.push(self.name()?);
             }
@@ -2002,6 +2096,23 @@ impl<'a> Parser<'a> {
                 };
                 continue;
             }
+            if self.at(Kind::Caret) {
+                left = self.power(left)?;
+                continue;
+            }
+            if matches!(self.token().kind, Kind::Op(Binary::Mul))
+                && matches!(
+                    self.tokens.get(self.cursor + 1),
+                    Some(next) if matches!(next.kind, Kind::Op(Binary::Mul))
+                        && next.span.start == self.token().span.end
+                )
+            {
+                return Err(Diagnostic::new(
+                    "E0002",
+                    self.token().span,
+                    "Cadlo writes powers as `x ^ 2`, with a constant integer exponent",
+                ));
+            }
             if self.at(Kind::Approx) {
                 if 3 < min_precedence {
                     break;
@@ -2044,7 +2155,7 @@ impl<'a> Parser<'a> {
                 Binary::Eq | Binary::Ne => 3,
                 Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge => 4,
                 Binary::Add | Binary::Sub => 5,
-                Binary::Mul | Binary::Div => 6,
+                Binary::Mul | Binary::Div | Binary::ElMul | Binary::ElDiv => 6,
             };
             if precedence < min_precedence {
                 break;
@@ -2064,7 +2175,86 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
+    /// `base ^ n` with an integer literal `n` from 1 to `MAX_POWER` is `base * base * ...`, so
+    /// units, fixed-point widths and both backends follow the existing `*` rules and nothing
+    /// calls a math library.
+    fn power(&mut self, base: Expr) -> Parsed<Expr> {
+        const MAX_POWER: u32 = 16;
+        self.take();
+        let token = self.token();
+        let exponent = match token.kind {
+            Kind::Number(text) if text.bytes().all(|byte| byte.is_ascii_digit()) => {
+                text.parse::<u32>().ok()
+            }
+            _ => None,
+        };
+        let Some(exponent) = exponent.filter(|n| (1..=MAX_POWER).contains(n)) else {
+            return Err(Diagnostic::new(
+                "E0002",
+                token.span,
+                format!("the exponent of `^` is an integer literal from 1 to {MAX_POWER}"),
+            ));
+        };
+        self.take();
+        if self.at(Kind::Caret) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "`^` does not chain; write the parentheses, such as `(x ^ 2) ^ 2`",
+            ));
+        }
+        let end = self.tokens[self.cursor - 1].span.end;
+        let span = Span {
+            start: base.span.start,
+            end,
+        };
+        let mut product = base.clone();
+        for _ in 1..exponent {
+            product = Expr {
+                kind: ExprKind::Binary(Binary::Mul, Box::new(product), Box::new(base.clone())),
+                span,
+            };
+        }
+        product.span = span;
+        Ok(product)
+    }
+
+    fn if_expression(&mut self) -> Parsed<Expr> {
+        let start = self.take().span.start;
+        let condition = self.expr(0)?;
+        self.expect(Kind::LeftBrace, "'{' after the condition")?;
+        self.lines();
+        let then = self.expr(0)?;
+        self.lines();
+        self.expect(Kind::RightBrace, "'}' to close the value")?;
+        if !self.eat(Kind::Else) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "an `if` expression needs an `else { ... }` value",
+            ));
+        }
+        let otherwise = if self.at(Kind::If) {
+            self.if_expression()?
+        } else {
+            self.expect(Kind::LeftBrace, "'{' or 'if' after 'else'")?;
+            self.lines();
+            let value = self.expr(0)?;
+            self.lines();
+            self.expect(Kind::RightBrace, "'}' to close the value")?;
+            value
+        };
+        let end = self.tokens[self.cursor - 1].span.end;
+        Ok(Expr {
+            kind: ExprKind::If(Box::new(condition), Box::new(then), Box::new(otherwise)),
+            span: Span { start, end },
+        })
+    }
+
     fn prefix(&mut self) -> Parsed<Expr> {
+        if self.at(Kind::If) {
+            return self.if_expression();
+        }
         let token = self.token();
         let kind = match token.kind {
             Kind::String(raw) => {

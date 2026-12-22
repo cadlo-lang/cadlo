@@ -167,11 +167,13 @@ pub enum ExprKind {
     Norm(Box<Expr>),
     ToF64(Box<Expr>),
     ToF32(Box<Expr>),
+    ToInt(IntRound, Box<Expr>),
     Abs(Box<Expr>),
     Length(Box<Expr>),
     Host(Host, Vec<Expr>),
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
     Approx {
         left: Box<Expr>,
         right: Box<Expr>,
@@ -241,6 +243,53 @@ impl Host {
             Self::FormatInteger => (&[I64], String),
             Self::Concat => (&[String, String], String),
             Self::PrintLine | Self::ErrorLine => (&[String], Bool),
+        }
+    }
+}
+
+/// How a float becomes an `I64`: `Exact` traps unless the value is already an integer, as Julia's
+/// `Int(x)` throws; the others follow `floor`, `trunc` and `round` (ties to even, as Julia's
+/// `round(Int, x)`). Every mode traps on NaN, infinity and values outside the `I64` range.
+/// The emitted Rust spells the same logic out in `rust_emit::to_int_source`.
+#[derive(Clone, Copy)]
+pub enum IntRound {
+    Exact,
+    Floor,
+    Trunc,
+    Round,
+}
+
+impl IntRound {
+    pub fn apply(self, value: f64) -> i64 {
+        const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+        assert!(
+            (-LIMIT..LIMIT).contains(&value),
+            "Cadlo float to I64 conversion out of range: {value}"
+        );
+        let truncated = value as i64;
+        let floor = if (truncated as f64) > value {
+            truncated - 1
+        } else {
+            truncated
+        };
+        match self {
+            Self::Exact => {
+                assert!(
+                    truncated as f64 == value,
+                    "Cadlo float to I64 conversion is not exact: {value}"
+                );
+                truncated
+            }
+            Self::Trunc => truncated,
+            Self::Floor => floor,
+            Self::Round => {
+                let above = value - floor as f64;
+                if above > 0.5 || (above == 0.5 && floor % 2 != 0) {
+                    floor + 1
+                } else {
+                    floor
+                }
+            }
         }
     }
 }
@@ -1894,6 +1943,33 @@ impl Checker<'_> {
                     span: source.span,
                 });
             }
+            E::If(condition, then, otherwise) => {
+                let condition_checked = self.expr(condition, initialized)?;
+                self.require(condition.span, &Type::Bool, &condition_checked.ty)?;
+                let mut then_checked = self.expr(then, initialized)?;
+                let mut otherwise_checked = self.expr(otherwise, initialized)?;
+                if then_checked.ty != otherwise_checked.ty {
+                    let target = then_checked.ty.clone();
+                    match self.coerce(otherwise_checked, &target) {
+                        Ok(value) => otherwise_checked = value,
+                        Err(_) => {
+                            // The else value is rebuilt, as `coerce` consumed it.
+                            otherwise_checked = self.expr(otherwise, initialized)?;
+                            let target = otherwise_checked.ty.clone();
+                            then_checked = self.coerce(then_checked, &target)?;
+                        }
+                    }
+                }
+                let ty = then_checked.ty.clone();
+                (
+                    ExprKind::If(
+                        Box::new(condition_checked),
+                        Box::new(then_checked),
+                        Box::new(otherwise_checked),
+                    ),
+                    ty,
+                )
+            }
             E::Unit(inner, _) => return self.check_expr(inner, initialized),
             E::String(value) => {
                 self.uses_host_runtime = true;
@@ -2099,6 +2175,9 @@ impl Checker<'_> {
                 self.require(value.span, &ty, &checked.ty)?;
                 (ExprKind::Unary(*op, Box::new(checked)), ty)
             }
+            E::Binary(op @ (Binary::ElMul | Binary::ElDiv), left, right) => {
+                return self.elementwise(*op, left, right, source.span, initialized);
+            }
             E::Binary(op, left, right) => {
                 let mut checked_left = self.expr(left, initialized)?;
                 let mut checked_right = self.expr(right, initialized)?;
@@ -2238,6 +2317,9 @@ impl Checker<'_> {
                 label.span,
                 "named arguments require a record constructor or update",
             ));
+        }
+        if let Some(converted) = self.float_to_int(name, arguments, target, initialized)? {
+            return Ok(converted);
         }
         if target.is_none() {
             if let Some((ty, variant)) = name.text.rsplit_once('.') {
@@ -2751,6 +2833,128 @@ impl Checker<'_> {
                 "this operator is not defined for matrices",
             )),
         }
+    }
+
+    /// `a .* b` and `a ./ b` become a vector or matrix literal of `a[i] * b[i]` items, so both
+    /// backends, units and element types follow the scalar `*` and `/` rules.
+    fn elementwise(
+        &mut self,
+        op: Binary,
+        left: &syntax::Expr,
+        right: &syntax::Expr,
+        span: Span,
+        initialized: &BTreeSet<usize>,
+    ) -> Result<Expr, Diagnostic> {
+        let scalar = if matches!(op, Binary::ElMul) {
+            Binary::Mul
+        } else {
+            Binary::Div
+        };
+        let operator = if matches!(op, Binary::ElMul) {
+            ".*"
+        } else {
+            "./"
+        };
+        let checked_left = self.expr(left, initialized)?;
+        let checked_right = self.expr(right, initialized)?;
+        if !matches!(checked_left.ty, Type::Vector(_, _) | Type::Matrix(_, _, _)) {
+            return Err(Diagnostic::new(
+                "E0201",
+                span,
+                format!("`{operator}` works on two vectors or two matrices of one shape; use the plain operator for numbers"),
+            ));
+        }
+        self.require(right.span, &checked_left.ty, &checked_right.ty)?;
+        let literal = |value: usize| syntax::Expr {
+            kind: syntax::ExprKind::I64(value as i64),
+            span,
+        };
+        let item = |base: &syntax::Expr, index: usize| syntax::Expr {
+            kind: syntax::ExprKind::Index(Box::new(base.clone()), Box::new(literal(index))),
+            span,
+        };
+        let product = |left: syntax::Expr, right: syntax::Expr| syntax::Expr {
+            kind: syntax::ExprKind::Binary(scalar, Box::new(left), Box::new(right)),
+            span,
+        };
+        let (kind, ty) = match &checked_left.ty {
+            Type::Vector(_, length) => {
+                let items = (1..=*length)
+                    .map(|i| self.expr(&product(item(left, i), item(right, i)), initialized))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ty = Type::Vector(Box::new(items[0].ty.clone()), *length);
+                (ExprKind::Vector(items), ty)
+            }
+            Type::Matrix(_, rows, cols) => {
+                let mut items = Vec::new();
+                for r in 1..=*rows {
+                    for c in 1..=*cols {
+                        let cell = |base: &syntax::Expr| item(&item(base, r), c);
+                        items.push(self.expr(&product(cell(left), cell(right)), initialized)?);
+                    }
+                }
+                let ty = Type::Matrix(Box::new(items[0].ty.clone()), *rows, *cols);
+                (ExprKind::Matrix(items), ty)
+            }
+            _ => unreachable!("checked vector or matrix"),
+        };
+        Ok(Expr { kind, ty, span })
+    }
+
+    /// `I64(x)` (exact or trap) and `floor(I64, x)`, `trunc(I64, x)`, `round(I64, x)`.
+    fn float_to_int(
+        &mut self,
+        name: &Name,
+        arguments: &[(Option<Name>, syntax::Expr)],
+        target: Option<&Symbol>,
+        initialized: &BTreeSet<usize>,
+    ) -> Result<Option<(ExprKind, Type)>, Diagnostic> {
+        let (mode, value) = match (name.text.as_str(), arguments) {
+            ("I64", [(_, value)]) if matches!(target, Some(Symbol::Type(Type::I64))) => {
+                (IntRound::Exact, value)
+            }
+            ("floor" | "trunc" | "round", [(_, to), (_, value)])
+                if target.is_none()
+                    && matches!(&to.kind, syntax::ExprKind::Name(ty) if ty.text == "I64") =>
+            {
+                let mode = match name.text.as_str() {
+                    "floor" => IntRound::Floor,
+                    "trunc" => IntRound::Trunc,
+                    _ => IntRound::Round,
+                };
+                (mode, value)
+            }
+            ("round" | "trunc", [_]) if target.is_none() => {
+                return Err(Diagnostic::new(
+                    "E0206",
+                    name.span,
+                    format!("'{0}' makes an integer: write `{0}(I64, x)`", name.text),
+                ));
+            }
+            _ => return Ok(None),
+        };
+        let checked = self.expr(value, initialized)?;
+        let operand = match checked.ty {
+            Type::I64 => return Ok(Some((checked.kind, Type::I64))),
+            Type::F32 | Type::F64 => checked,
+            Type::Fixed(_) => Expr {
+                span: checked.span,
+                kind: ExprKind::FixedToF64(Box::new(checked)),
+                ty: Type::F64,
+            },
+            _ => {
+                return Err(Diagnostic::new(
+                    "E0222",
+                    value.span,
+                    format!(
+                        "'{}' to I64 takes a float or fixed-point value, found {}",
+                        name.text,
+                        self.program.type_name(&checked.ty)
+                    ),
+                ))
+            }
+        };
+        Ok(Some((ExprKind::ToInt(mode, Box::new(operand)), Type::I64)))
     }
 
     fn numeric_builtin(

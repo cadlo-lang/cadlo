@@ -122,7 +122,7 @@ pub fn serve_drive(
     }
     if program.period().is_none() {
         return Err(
-            "drive controller requires a period declaration, such as `export Drive every 100 us`"
+            "drive controller requires a period declaration, such as `export block drive: Drive every 100 us`"
                 .into(),
         );
     }

@@ -32,7 +32,15 @@ The numerical notation follows Julia and MATLAB, because that is where the famil
 | Construct | Spelling |
 | --- | --- |
 | Function | `fn step(x: F64) -> F64 { ... }` |
+| Compound assignment | `x += e`, `x -= e`, `x *= e`, `x /= e` mean `x = x + (e)` and so on, for one local or state variable; the right side is a whole expression (`x *= a + b` is `x = x * (a + b)`). |
+| Elementwise | `a .* b` and `a ./ b` on two vectors or two matrices of one shape, giving `a[i] * b[i]` for every item. Units and element types follow `*` and `/`. A number on either side is an error: scale with `*`. |
+| Float to integer | `I64(x)` is exact or traps (Julia's `Int(x)`); `floor(I64, x)`, `trunc(I64, x)` and `round(I64, x)` round down, toward zero and to nearest with ties to even (Julia's `round(Int, x)`). `x` is `F32`, `F64` or fixed point. All four trap on NaN, infinity and values outside the `I64` range, and none needs a math library, so they fit the controller subset. |
+| Power | `x ^ 2`: an integer literal exponent from 1 to 16, written out as repeated `*`, so units, fixed-point widths and both backends follow the `*` rules and no math library is called. Binds tighter than `*` and unary minus (`-x ^ 2` is `-(x ^ 2)`); it does not chain. `**` is rejected with a hint. |
+| Conditional value | `if x > limit { limit } else { x }`; both branches are required and have one type (a number literal adopts the other branch's type). `else if` chains work. |
 | Comment | `// to the end of the line`. `#` comments are still read; `cadlo fmt --migrate` rewrites them to `//`, and `connect a -> b` to `connect a to b`. |
+| Block definition | `block def PI<T: Real> { ... }`: a reusable component with no state of its own and no period. |
+| Block usage | `block pi: PI<F64>(kp = 2.0)`: a named component of a definition, with its own state. The type arguments and the parentheses are optional when there is nothing to bind. |
+| Exported usage | `export block controller: PI<F64>(kp = 2.0) every 1 ms`: a concrete root usage with the period the host must step it at. Its name is the entry point: `--block controller`, and `block` in the controller protocol. |
 | Type annotation | `x: F64` |
 | Type parameters | `Vec<F64, 3>`, `PI<T: Real>` |
 | Condition | `if a { ... } else if b { ... } else { ... }` |
@@ -125,7 +133,7 @@ module Control {
 
 ### Host entry points
 
-Entry points are declared in the source, so there are no host configuration files. `export HotendController every 50 ms` makes a block a controller that a host can run, at that base period, and `export fn` makes a function callable from Rust or another host. An application in a package starts at `fn main` in `src/main.cadlo`. `cadlo build`, `cadlo test`, replay and the generated library find exported entry points by name; when a source exports more than one block, `--block` picks one. The package manifest, `Cadlo.toml`, holds package metadata, dependencies and build targets, never program logic or wiring.
+Entry points are declared in the source, so there are no host configuration files. `export block hotend_controller: HotendController every 50 ms` makes a block a controller that a host can run, at that base period, and `export fn` makes a function callable from Rust or another host. An application in a package starts at `fn main` in `src/main.cadlo`. `cadlo build`, `cadlo test`, replay and the generated library find exported entry points by name; when a source exports more than one block, `--block` picks one. The package manifest, `Cadlo.toml`, holds package metadata, dependencies and build targets, never program logic or wiring.
 
 ### Standalone programs
 
@@ -138,7 +146,7 @@ Application code can unpack tuples with `ok, value = parse(text)`. A loop `for i
 A block is a named unit with declared parameters, inputs, outputs and variables, an optional `init`, and its behaviour. The behaviour is either a `step` or a set of states and transitions, and either way the block is a state machine: a block with a `step` has one implicit state, `main`. A composite block has no behaviour of its own; it contains other blocks and connections.
 
 ```cadlo
-block PI {
+block def PI {
     param kp: F64
     param ki: F64
     param limit: F64 = 40.0
@@ -177,7 +185,7 @@ A start-up phase that spans ticks, such as sensor warm-up or calibration, is a s
 **Calibration.** A `param` is a compile-time constant. Values tuned on hardware without a rebuild, such as gains or thresholds stored in flash, use a separate `calibration` declaration that the compiler keeps out of constant folding.
 
 ```cadlo
-block Gain {
+block def Gain {
     calibration k: F64 = 1.0
     input u: F64
     output y: F64
@@ -194,14 +202,14 @@ A calibration needs a default. The generated code exposes every calibration in t
 A composite block instantiates other blocks and joins their ports with `connect` statements. A connection joins one port to one port: no expressions, no conversions. Arithmetic on signals happens in a block, such as `Difference` or `Gain` from the standard library, as in Simulink.
 
 ```cadlo
-block HotendController {
+block def HotendController {
     input temperature: F64 [K]
     output heater: F64 [W]
 
-    block setpoint = Constant(value = 483.15 [K])
-    block error = Difference()
-    block pi = PI(kp = 2.0, ki = 0.1)
-    block limit = Saturate(lower = 0.0 [W], upper = 40.0 [W])
+    block setpoint: Constant(value = 483.15 [K])
+    block error: Difference
+    block pi: PI(kp = 2.0, ki = 0.1)
+    block limit: Saturate(lower = 0.0 [W], upper = 40.0 [W])
 
     connect setpoint.y to error.a
     connect temperature to error.b
@@ -210,7 +218,7 @@ block HotendController {
     connect limit.y to heater
 }
 
-export HotendController every 50 ms
+export block hotend_controller: HotendController every 50 ms
 ```
 
 ![HotendController as a block diagram, with the execution order the compiler derives](images/cadlo-block-diagram.svg)
@@ -233,19 +241,19 @@ export HotendController every 50 ms
 A block definition has no period. A PI or a filter uses `dt` and works at whatever rate it is given, so the same block can run at 10 kHz in a current loop and at 10 Hz in a temperature loop. The rate is decided where a block is used, and the base period is part of the contract with the runner. This applies the design of [#11](https://github.com/cadlo-lang/cadlo/issues/11) to blocks and gives the multi-rate work of [#9](https://github.com/cadlo-lang/cadlo/issues/9) its structure.
 
 ```cadlo
-block HeaterControl {
+block def HeaterControl {
     input temperature: F64 [K]
     output heater: F64 [W]
 
-    block controller = HotendController()
-    block supervisor = HeaterSupervisor() every 500 ms
+    block controller: HotendController
+    block supervisor: HeaterSupervisor every 500 ms
     ...
 }
 
-export HeaterControl every 50 ms
+export block heater_control: HeaterControl every 50 ms
 ```
 
-- **Base period.** `export HeaterControl every 50 ms` declares the period at which the runner calls the step, as a `Duration` (signed 64-bit nanoseconds). Every exported block has one.
+- **Base period.** `export block heater_control: HeaterControl every 50 ms` declares the period at which the runner calls the step, as a `Duration` (signed 64-bit nanoseconds). Every exported block has one.
 - **Rates.** An instance runs at the rate of the block that contains it, unless its instantiation says `every`. That rate must be an integer multiple of the enclosing rate. Cadlo generates the schedule: the runner calls only the base-rate step, and a 500 ms instance runs on every tenth call of a 50 ms step.
 - **Assumptions.** A block tuned for a rate can state it, for example `requires period <= 10 ms`, and the compiler rejects an instantiation that runs it slower.
 - **`dt` and `clock`.** Inside `step`, `dt` is the instance's period in seconds as `F64`, and `clock` holds `tick`, `now` and `elapsed_ticks` as [#11](https://github.com/cadlo-lang/cadlo/issues/11) defines them. Both are read-only. There is no wall clock: a block stays a deterministic function of its state, inputs and clock.
@@ -265,7 +273,7 @@ Event entry points, such as an interrupt on a Hall edge, are designed separately
 A block can declare named states and guarded transitions instead of a single `step`. It keeps its params, inputs, outputs and variables, and connects like any block. A block with a `step` is the same thing with one state, `main`, so tick semantics, traces and lowering are shared by every block, and a block can grow into a supervisor without changing kind. Because states and transitions are syntax rather than code, the compiler can analyse them and draw them.
 
 ```cadlo
-block HeaterSupervisor {
+block def HeaterSupervisor {
     input enable: Bool
     input sensor_ok: Bool
     input temperature: F64 [K]
@@ -336,7 +344,7 @@ The compiler decides overlap for guards over Booleans, enums and comparisons of 
 An algorithm is written once over a numeric type parameter, and each application chooses the concrete type: `F64` on a PC, `F32` on a microcontroller with a floating-point unit, fixed point on one without.
 
 ```cadlo
-block PI<T: Real> {
+block def PI<T: Real> {
     param kp: T
     param ki: T
     input error: T
@@ -365,12 +373,12 @@ block PI<T: Real> {
 **Type map.** An algorithm names roles, and the top-level block or the build configuration binds them, so one source builds for every target:
 
 ```cadlo
-block HotendController {
+block def HotendController {
     types {
         Signal = Fixed<I16, 6>
         Accumulator = Fixed<I32, 16>
     }
-    block pi = PI<Signal>(kp = 2.0, ki = 0.1)
+    block pi: PI<Signal>(kp = 2.0, ki = 0.1)
 }
 ```
 
@@ -415,10 +423,10 @@ test "pi_law clamps the integral" {
 
 ```cadlo
 test "supervisor latches a sensor fault" {
-    block dut = HeaterSupervisor()
-    block enable = Constant(value = true)
-    block sensor = Step(at = 10 s, before = true, after = false)
-    block temp = Constant(value = 300.0 [K])
+    block dut: HeaterSupervisor
+    block enable: Constant(value = true)
+    block sensor: Step(at = 10 s, before = true, after = false)
+    block temp: Constant(value = 300.0 [K])
 
     connect enable.y to dut.enable
     connect sensor.y to dut.sensor_ok
@@ -436,8 +444,8 @@ A closed-loop test connects the controller to a plant simple enough to write as 
 
 ```cadlo
 test "hotend reaches 210 °C and holds it" {
-    block controller = HotendController()
-    block plant = ThermalMass(capacity = 18.0 [J/K], loss = 0.042 [W/K], ambient = 298.15 [K])
+    block controller: HotendController
+    block plant: ThermalMass(capacity = 18.0 [J/K], loss = 0.042 [W/K], ambient = 298.15 [K])
 
     connect plant.temperature to controller.temperature
     connect controller.heater to plant.power

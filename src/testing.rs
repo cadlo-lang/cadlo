@@ -364,6 +364,9 @@ fn inject_block_test(project: &mut Project, test: &Test, period: i64) -> Result<
         .unwrap_or(test.span);
     project.sources[0].ast.root.exports.push(ExportBlock {
         name: ident(&name, test.span),
+        ty: ident(&name, test.span),
+        type_args: Vec::new(),
+        arguments: Vec::new(),
         period: Expr {
             kind: ExprKind::Duration(period),
             span: period_span,
@@ -793,6 +796,9 @@ fn eval_binary(op: Binary, left: PredValue, right: PredValue) -> Result<PredValu
                 Binary::Gt => left > right,
                 _ => left >= right,
             }))
+        }
+        Binary::ElMul | Binary::ElDiv => {
+            Err("`.*` and `./` work on vectors and matrices, which signals are not".into())
         }
         Binary::Add | Binary::Sub | Binary::Mul | Binary::Div => {
             let left_n = left.number().ok_or("arithmetic needs numbers")?;

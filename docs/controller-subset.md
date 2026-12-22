@@ -7,11 +7,11 @@ cadlo check examples/thermal/control.cadlo --controller
 cadlo check examples/bldc/current_control.cadlo --controller
 ```
 
-A block controller is declared with `export Name every <period>`. The compiler lowers that block to `init` and `step`. When a source exports several blocks, pass `--block` to pick one. A function controller still uses `period` and `export fn`. Pass two names after `--controller` to select another pair of exports.
+A block controller is declared with `export block name: Name every <period>`. The compiler lowers that block to `init` and `step`. When a source exports several blocks, pass `--block` to pick one. A function controller still uses `period` and `export fn`. Pass two names after `--controller` to select another pair of exports.
 
 ## Interface and data
 
-- A block controller declares its base period with `export Name every 1 s` or `export Name every 100 us`. A function controller declares `period 1 s`. Either form injects the constant `PERIOD`. `cadlo check --controller` rejects a controller that omits it.
+- A block controller declares its base period with `export block name: Name every 1 s` or `export block name: Name every 100 us`. A function controller declares `period 1 s`. Either form injects the constant `PERIOD`. `cadlo check --controller` rejects a controller that omits it.
 - A block can declare named states instead of a `step`. Transitions are `if <guard> -> <State>`, optionally with an action. `from any` runs first, then the active state's transitions. At most one transition fires; otherwise the state runs `during`. The active state is the `active` output. Each tick records the fired transition in `fired`, the tick in `fired_tick`, and each guard result in `guard_<identity>`.
 - `init() -> State` creates the initial state. For a block, `State` holds the block variables, outputs, and nested instance state. When the block tree declares calibration values, `State` also holds a `Calibration` record, and the generated code exports `default_calibration()`.
 - `step(previous: State, input: Input) -> (State, Output)` takes the state and a sampled input value. The first result has the same type as the initial state. The runner retains it for the next tick. A single-output block returns that output value; several outputs become an `Output` record.

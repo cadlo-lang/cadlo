@@ -2,7 +2,7 @@
 
 The controller starts with heating off. On each one-second tick it turns heating on at or below 19 °C, turns it off at or above 21 °C, and retains state inside that band. An invalid sensor sample turns heating off immediately. The example assumes samples marked valid contain finite temperatures. The virtual or host runner supplies the tick and the sensor validity flag.
 
-- [control.cadlo](control.cadlo) is the Cadlo block used by both backends. The compiler lowers `export Thermal every 1 s` to `init` and `step`.
+- [control.cadlo](control.cadlo) is the Cadlo block used by both backends. The compiler lowers `export block thermal: Thermal every 1 s` to `init` and `step`.
 - [supervisor.cadlo](supervisor.cadlo) is a hotend heater supervisor written as a block with states.
 - [hotend.cadlo](hotend.cadlo) is the PI hotend controller. Bind `Signal` to `F64` or `Fixed<I32, 16>` and compare the two builds with `cadlo compare`.
 - [reference.rs](reference.rs) implements the intended behavior in hand-written Rust.

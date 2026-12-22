@@ -499,6 +499,14 @@ impl Program {
             ExprKind::ToF64(value) => {
                 Value::F64(self.evaluate_expr(value, locals).integer() as f64)
             }
+            ExprKind::ToInt(mode, value) => {
+                let number = match self.evaluate_expr(value, locals) {
+                    Value::F32(number) => f64::from(number),
+                    Value::F64(number) => number,
+                    _ => unreachable!("checked float to I64 conversion"),
+                };
+                Value::I64(mode.apply(number))
+            }
             ExprKind::ToF32(value) => match self.evaluate_expr(value, locals) {
                 Value::I64(number) => Value::F32(number as f32),
                 Value::F32(number) => Value::F32(number),
@@ -567,6 +575,13 @@ impl Program {
                         }
                     }
                     Unary::Neg => Value::F64(-value.number()),
+                }
+            }
+            ExprKind::If(condition, then, otherwise) => {
+                if self.evaluate_expr(condition, locals).boolean() {
+                    self.evaluate_expr(then, locals)
+                } else {
+                    self.evaluate_expr(otherwise, locals)
                 }
             }
             ExprKind::Binary(op, left, right) => {
@@ -741,6 +756,7 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
                 frac: left_fmt.frac,
             },
             Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
+            Binary::ElMul | Binary::ElDiv => unreachable!("lowered to element operations"),
         };
     }
     if let (Value::F32(left), Value::F32(right)) = (&left, &right) {
@@ -756,6 +772,7 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
             Binary::Mul => Value::F32(left * right),
             Binary::Div => Value::F32(left / right),
             Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
+            Binary::ElMul | Binary::ElDiv => unreachable!("lowered to element operations"),
         };
     }
     let (left, right) = (left.number(), right.number());
@@ -771,6 +788,7 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
         Binary::Mul => Value::F64(left * right),
         Binary::Div => Value::F64(left / right),
         Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
+        Binary::ElMul | Binary::ElDiv => unreachable!("lowered to element operations"),
     }
 }
 
