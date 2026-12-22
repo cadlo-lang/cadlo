@@ -440,6 +440,7 @@ pub(crate) enum Kind<'a> {
     Assign,
     Not,
     Approx,
+    Caret,
     Op(Binary),
 }
 
@@ -594,6 +595,7 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                         '-' => Kind::Op(Binary::Sub),
                         '*' => Kind::Op(Binary::Mul),
                         '/' => Kind::Op(Binary::Div),
+                        '^' => Kind::Caret,
                         _ => {
                             diagnostics.push(Diagnostic::new(
                                 "E0001",
@@ -2003,6 +2005,23 @@ impl<'a> Parser<'a> {
                 };
                 continue;
             }
+            if self.at(Kind::Caret) {
+                left = self.power(left)?;
+                continue;
+            }
+            if matches!(self.token().kind, Kind::Op(Binary::Mul))
+                && matches!(
+                    self.tokens.get(self.cursor + 1),
+                    Some(next) if matches!(next.kind, Kind::Op(Binary::Mul))
+                        && next.span.start == self.token().span.end
+                )
+            {
+                return Err(Diagnostic::new(
+                    "E0002",
+                    self.token().span,
+                    "Cadlo writes powers as `x ^ 2`, with a constant integer exponent",
+                ));
+            }
             if self.at(Kind::Approx) {
                 if 3 < min_precedence {
                     break;
@@ -2063,6 +2082,50 @@ impl<'a> Parser<'a> {
             };
         }
         Ok(left)
+    }
+
+    /// `base ^ n` with an integer literal `n` from 1 to `MAX_POWER` is `base * base * ...`, so
+    /// units, fixed-point widths and both backends follow the existing `*` rules and nothing
+    /// calls a math library.
+    fn power(&mut self, base: Expr) -> Parsed<Expr> {
+        const MAX_POWER: u32 = 16;
+        self.take();
+        let token = self.token();
+        let exponent = match token.kind {
+            Kind::Number(text) if text.bytes().all(|byte| byte.is_ascii_digit()) => {
+                text.parse::<u32>().ok()
+            }
+            _ => None,
+        };
+        let Some(exponent) = exponent.filter(|n| (1..=MAX_POWER).contains(n)) else {
+            return Err(Diagnostic::new(
+                "E0002",
+                token.span,
+                format!("the exponent of `^` is an integer literal from 1 to {MAX_POWER}"),
+            ));
+        };
+        self.take();
+        if self.at(Kind::Caret) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "`^` does not chain; write the parentheses, such as `(x ^ 2) ^ 2`",
+            ));
+        }
+        let end = self.tokens[self.cursor - 1].span.end;
+        let span = Span {
+            start: base.span.start,
+            end,
+        };
+        let mut product = base.clone();
+        for _ in 1..exponent {
+            product = Expr {
+                kind: ExprKind::Binary(Binary::Mul, Box::new(product), Box::new(base.clone())),
+                span,
+            };
+        }
+        product.span = span;
+        Ok(product)
     }
 
     fn if_expression(&mut self) -> Parsed<Expr> {

@@ -580,7 +580,7 @@ impl Emitter<'_> {
                     unreachable!("checked Fixed")
                 };
                 format!(
-                    "({} as f64) / {}",
+                    "({} as f64) / {}.0_f64",
                     self.expr(value),
                     1u64 << from.frac
                 )
