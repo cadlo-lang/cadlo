@@ -760,6 +760,9 @@ fn eval_binary(op: Binary, left: PredValue, right: PredValue) -> Result<PredValu
                 _ => left >= right,
             }))
         }
+        Binary::ElMul | Binary::ElDiv => {
+            Err("`.*` and `./` work on vectors and matrices, which signals are not".into())
+        }
         Binary::Add | Binary::Sub | Binary::Mul | Binary::Div => {
             let left_n = left.number().ok_or("arithmetic needs numbers")?;
             let right_n = right.number().ok_or("arithmetic needs numbers")?;

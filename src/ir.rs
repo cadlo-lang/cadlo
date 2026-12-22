@@ -2175,6 +2175,9 @@ impl Checker<'_> {
                 self.require(value.span, &ty, &checked.ty)?;
                 (ExprKind::Unary(*op, Box::new(checked)), ty)
             }
+            E::Binary(op @ (Binary::ElMul | Binary::ElDiv), left, right) => {
+                return self.elementwise(*op, left, right, source.span, initialized);
+            }
             E::Binary(op, left, right) => {
                 let mut checked_left = self.expr(left, initialized)?;
                 let mut checked_right = self.expr(right, initialized)?;
@@ -2830,6 +2833,72 @@ impl Checker<'_> {
                 "this operator is not defined for matrices",
             )),
         }
+    }
+
+    /// `a .* b` and `a ./ b` become a vector or matrix literal of `a[i] * b[i]` items, so both
+    /// backends, units and element types follow the scalar `*` and `/` rules.
+    fn elementwise(
+        &mut self,
+        op: Binary,
+        left: &syntax::Expr,
+        right: &syntax::Expr,
+        span: Span,
+        initialized: &BTreeSet<usize>,
+    ) -> Result<Expr, Diagnostic> {
+        let scalar = if matches!(op, Binary::ElMul) {
+            Binary::Mul
+        } else {
+            Binary::Div
+        };
+        let operator = if matches!(op, Binary::ElMul) {
+            ".*"
+        } else {
+            "./"
+        };
+        let checked_left = self.expr(left, initialized)?;
+        let checked_right = self.expr(right, initialized)?;
+        if !matches!(checked_left.ty, Type::Vector(_, _) | Type::Matrix(_, _, _)) {
+            return Err(Diagnostic::new(
+                "E0201",
+                span,
+                format!("`{operator}` works on two vectors or two matrices of one shape; use the plain operator for numbers"),
+            ));
+        }
+        self.require(right.span, &checked_left.ty, &checked_right.ty)?;
+        let literal = |value: usize| syntax::Expr {
+            kind: syntax::ExprKind::I64(value as i64),
+            span,
+        };
+        let item = |base: &syntax::Expr, index: usize| syntax::Expr {
+            kind: syntax::ExprKind::Index(Box::new(base.clone()), Box::new(literal(index))),
+            span,
+        };
+        let product = |left: syntax::Expr, right: syntax::Expr| syntax::Expr {
+            kind: syntax::ExprKind::Binary(scalar, Box::new(left), Box::new(right)),
+            span,
+        };
+        let (kind, ty) = match &checked_left.ty {
+            Type::Vector(_, length) => {
+                let items = (1..=*length)
+                    .map(|i| self.expr(&product(item(left, i), item(right, i)), initialized))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ty = Type::Vector(Box::new(items[0].ty.clone()), *length);
+                (ExprKind::Vector(items), ty)
+            }
+            Type::Matrix(_, rows, cols) => {
+                let mut items = Vec::new();
+                for r in 1..=*rows {
+                    for c in 1..=*cols {
+                        let cell = |base: &syntax::Expr| item(&item(base, r), c);
+                        items.push(self.expr(&product(cell(left), cell(right)), initialized)?);
+                    }
+                }
+                let ty = Type::Matrix(Box::new(items[0].ty.clone()), *rows, *cols);
+                (ExprKind::Matrix(items), ty)
+            }
+            _ => unreachable!("checked vector or matrix"),
+        };
+        Ok(Expr { kind, ty, span })
     }
 
     /// `I64(x)` (exact or trap) and `floor(I64, x)`, `trunc(I64, x)`, `round(I64, x)`.

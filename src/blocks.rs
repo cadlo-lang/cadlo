@@ -3057,12 +3057,12 @@ fn expr_unit(expr: &Expr, units: &BTreeMap<String, Unit>) -> Result<Option<Unit>
                     (Some(unit), _) | (_, Some(unit)) => Ok(Some(unit)),
                     _ => Ok(None),
                 },
-                Binary::Mul => Ok(match (left_unit, right_unit) {
+                Binary::Mul | Binary::ElMul => Ok(match (left_unit, right_unit) {
                     (Some(left), Some(right)) => Some(left.mul(&right)),
                     (Some(unit), None) | (None, Some(unit)) => Some(unit),
                     _ => None,
                 }),
-                Binary::Div => Ok(match (left_unit, right_unit) {
+                Binary::Div | Binary::ElDiv => Ok(match (left_unit, right_unit) {
                     (Some(left), Some(right)) => Some(left.div(&right)),
                     (Some(unit), None) => Some(unit),
                     (None, Some(unit)) => Some(Unit::dimensionless().div(&unit)),
