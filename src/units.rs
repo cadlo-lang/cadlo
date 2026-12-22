@@ -37,6 +37,11 @@ impl Unit {
         Ok(unit)
     }
 
+    /// Each unit name with its exponent, such as `W` 1 and `K` -1 for `W/K`.
+    pub fn factors(&self) -> &BTreeMap<String, i32> {
+        &self.factors
+    }
+
     pub fn dimensionless() -> Self {
         Self::default()
     }

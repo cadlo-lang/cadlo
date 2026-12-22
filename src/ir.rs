@@ -29,10 +29,28 @@ pub struct Program {
     pub(crate) uses_host_runtime: bool,
     pub(crate) period_ns: Option<i64>,
     pub(crate) trace_names: Vec<String>,
+    pub(crate) signature: Option<PortSignature>,
     pub(crate) warnings: Vec<String>,
     pub(crate) calibration: Option<CalibrationRuntime>,
     pub(crate) ranges: Option<crate::ranges::Block>,
     pub(crate) range_report: Option<crate::ranges::Report>,
+}
+
+/// A port of the exported block: its name and unit as written in the source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PortUnit {
+    pub name: String,
+    /// Exponent of each unit name, such as `W` 1 and `K` -1; `None` when the
+    /// port has no unit annotation.
+    pub unit: Option<BTreeMap<String, i32>>,
+}
+
+/// The inputs, outputs and calibration values of the exported block.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PortSignature {
+    pub inputs: Vec<PortUnit>,
+    pub outputs: Vec<PortUnit>,
+    pub calibrations: Vec<PortUnit>,
 }
 
 pub(crate) struct CalibrationRuntime {
@@ -46,6 +64,11 @@ impl Program {
     /// Port and variable paths of the lowered top-level block.
     pub fn trace_names(&self) -> &[String] {
         &self.trace_names
+    }
+
+    /// Names and units of the exported block's ports, when the program has one.
+    pub fn port_signature(&self) -> Option<&PortSignature> {
+        self.signature.as_ref()
     }
 
     pub fn warnings(&self) -> &[String] {
@@ -670,6 +693,7 @@ pub fn check(
         uses_host_runtime: false,
         period_ns: None,
         trace_names: lowered.trace_names,
+        signature: lowered.signature,
         warnings: project
             .warnings
             .iter()

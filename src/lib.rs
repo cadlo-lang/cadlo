@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod blocks;
+pub mod controller_host;
 mod diagram;
 mod eval;
 mod fixed;
@@ -21,7 +22,7 @@ pub use diagram::{Document as Diagram, Location, Node as DiagramNode, View as Di
 pub use eval::Value;
 pub use fixed::Format;
 pub use host_runtime::CsvTable;
-pub use ir::{Enum, Function, Program, Record, Type};
+pub use ir::{Enum, Function, PortSignature, PortUnit, Program, Record, Type};
 pub use migrate::migrate_source;
 pub use ranges::{Interval, Report};
 pub use testing::TestVerdict;
@@ -166,6 +167,21 @@ impl Program {
             .iter()
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    /// Field names and types of the generated `Calibration` record.
+    pub fn calibration_fields(&self) -> Vec<(String, Type)> {
+        self.calibration
+            .as_ref()
+            .map(|runtime| self.records[runtime.record].fields.clone())
+            .unwrap_or_default()
+    }
+
+    /// Drop every calibration override, returning to the declared defaults.
+    pub fn clear_calibration(&mut self) {
+        if let Some(runtime) = self.calibration.as_mut() {
+            runtime.overrides.clear();
+        }
     }
 
     /// Current calibration values, including any overrides.

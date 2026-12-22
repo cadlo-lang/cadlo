@@ -38,7 +38,7 @@ A control engineer can install Cadlo, write a controller, test it in a closed lo
 
 Run42 runs a Cadlo controller from source, with no compiler installed, against its Modelica plants and SysML verification cases.
 
-1. A versioned controller protocol: describe (typed inputs, outputs and parameters), initialize, step, reset, close.
+1. A versioned controller protocol: describe (typed inputs, outputs and parameters), initialize, step, reset, close. Specified in the [controller protocol](controller-protocol.md) and served by `cadlo host`.
 2. Choose between a persistent process host and an embedded interpreter with a benchmark: a 100 µs controller tick over at least one simulated second. A process per tick is ruled out.
 3. A hotend temperature controller in Cadlo, verified by Run42 against the same requirements as its firmware.
 
