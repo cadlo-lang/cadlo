@@ -444,6 +444,8 @@ pub(crate) enum Kind<'a> {
     Not,
     Approx,
     Caret,
+    /// `+=`, `-=`, `*=` and `/=`.
+    OpAssign(Binary),
     Op(Binary),
 }
 
@@ -571,6 +573,10 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     ('=', Some('=')) => Some(Kind::Op(Binary::Eq)),
                     ('!', Some('=')) => Some(Kind::Op(Binary::Ne)),
                     ('~', Some('=')) => Some(Kind::Approx),
+                    ('+', Some('=')) => Some(Kind::OpAssign(Binary::Add)),
+                    ('-', Some('=')) => Some(Kind::OpAssign(Binary::Sub)),
+                    ('*', Some('=')) => Some(Kind::OpAssign(Binary::Mul)),
+                    ('/', Some('=')) => Some(Kind::OpAssign(Binary::Div)),
                     ('.', Some('*')) => Some(Kind::Op(Binary::ElMul)),
                     ('.', Some('/')) => Some(Kind::Op(Binary::ElDiv)),
                     ('&', Some('&')) => Some(Kind::Op(Binary::And)),
@@ -1238,7 +1244,9 @@ impl<'a> Parser<'a> {
 
     /// Whether the current name is being assigned to, so it is a local and not a keyword.
     fn assignment_follows(&self) -> bool {
-        self.next_is(Kind::Assign) || self.next_is(Kind::Comma)
+        self.next_is(Kind::Assign)
+            || self.next_is(Kind::Comma)
+            || self.next_is(Kind::OpAssign(Binary::Add))
     }
 
     /// Whether what follows a contextual word starts an expression (a time or a name), as in
@@ -1770,7 +1778,7 @@ impl<'a> Parser<'a> {
         if matches!(self.token().kind, Kind::Name("while"))
             && !matches!(
                 self.tokens.get(self.cursor + 1).map(|token| token.kind),
-                Some(Kind::Assign | Kind::Comma)
+                Some(Kind::Assign | Kind::Comma | Kind::OpAssign(_))
             )
         {
             return Err(Diagnostic::new(
@@ -1795,10 +1803,31 @@ impl<'a> Parser<'a> {
         } else if self.at(Kind::Name(""))
             && matches!(
                 self.tokens.get(self.cursor + 1).map(|token| token.kind),
-                Some(Kind::Assign | Kind::Comma)
+                Some(Kind::Assign | Kind::Comma | Kind::OpAssign(_))
             )
         {
             let mut names = vec![self.name()?];
+            if let Kind::OpAssign(op) = self.token().kind {
+                self.take();
+                let value = self.expr(0)?;
+                let target = names.remove(0);
+                let span = Span {
+                    start: target.span.start,
+                    end: value.span.end,
+                };
+                let current = Expr {
+                    kind: ExprKind::Name(target.clone()),
+                    span: target.span,
+                };
+                self.line_end()?;
+                return Ok(Stmt::Assign(
+                    vec![target],
+                    Expr {
+                        kind: ExprKind::Binary(op, Box::new(current), Box::new(value)),
+                        span,
+                    },
+                ));
+            }
             while self.eat(Kind::Comma) {
                 names.push(self.name()?);
             }
