@@ -1,5 +1,7 @@
 # Fixed-speed BLDC control with Hall feedback
 
+The [three-phase FOC step](foc.cadlo) follows the Run42 BLDC controller: Park transform of three phase currents, d/q current loops with decoupling, inverse Park, and common-mode duty conversion. Run it with `cadlo test examples/bldc/foc.cadlo`.
+
 The [Cadlo controller](current_control.cadlo) and [Julia reference](reference.jl) implement the field-oriented current step and the Hall angle estimator. The drive is a `Drive` block exported at 100 µs. Its Disabled, Starting, Running, and Fault modes are states; helper functions still compute the current, Hall, and speed updates. The current-step vectors isolate the current loop with a supplied angle. The closed-loop exercise from the [pilot proposal](../../docs/pilot.md) derives that angle from Hall codes.
 
 `export Drive every 100 us` lowers the drive to `init` and `step`. `export fn current_step` and `export fn hall_step` are the replay entry points. Open any recorded run with `cadlo plot trace.csv`. The [trace viewer guide](../../docs/plotting.md) shows how to select channels and export a figure. The free-shaft scenario is the block test `drive starts a free shaft and holds 600 rpm` in `current_control.cadlo`, run with `cadlo test`.

@@ -158,6 +158,10 @@ pub enum ExprKind {
     Field(Box<Expr>, usize),
     Call(usize, Vec<Expr>),
     Math(Math, Box<Expr>),
+    BinaryMath(BinaryMath, Box<Expr>, Box<Expr>),
+    Reduce(Reduce, Box<Expr>),
+    Dot(Box<Expr>, Box<Expr>),
+    Norm(Box<Expr>),
     ToF64(Box<Expr>),
     ToF32(Box<Expr>),
     Abs(Box<Expr>),
@@ -243,6 +247,7 @@ pub enum Math {
     Sin,
     Cos,
     Sqrt,
+    Floor,
 }
 
 impl Math {
@@ -251,6 +256,7 @@ impl Math {
             "sin" => Some(Self::Sin),
             "cos" => Some(Self::Cos),
             "sqrt" => Some(Self::Sqrt),
+            "floor" => Some(Self::Floor),
             _ => None,
         }
     }
@@ -260,6 +266,7 @@ impl Math {
             Self::Sin => "sin",
             Self::Cos => "cos",
             Self::Sqrt => "sqrt",
+            Self::Floor => "floor",
         }
     }
 
@@ -268,6 +275,7 @@ impl Math {
             Self::Sin => value.sin(),
             Self::Cos => value.cos(),
             Self::Sqrt => value.sqrt(),
+            Self::Floor => value.floor(),
         }
     }
 
@@ -276,8 +284,54 @@ impl Math {
             Self::Sin => value.sin(),
             Self::Cos => value.cos(),
             Self::Sqrt => value.sqrt(),
+            Self::Floor => value.floor(),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum BinaryMath {
+    Atan2,
+    Min,
+    Max,
+}
+
+impl BinaryMath {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Atan2 => "atan2",
+            Self::Min => "min",
+            Self::Max => "max",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Reduce {
+    Min,
+    Max,
+}
+
+impl Reduce {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Min => "min",
+            Self::Max => "max",
+        }
+    }
+}
+
+fn vector_numeric_item(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Vector(item, _) if matches!(item.as_ref(), Type::I64 | Type::F32 | Type::F64) => {
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
+fn ordered_numeric(ty: &Type) -> bool {
+    matches!(ty, Type::I64 | Type::F32 | Type::F64 | Type::Fixed(_))
 }
 
 impl Program {
@@ -1773,6 +1827,11 @@ impl Checker<'_> {
             E::Binary(op, left, right) => {
                 let mut checked_left = self.expr(left, initialized)?;
                 let mut checked_right = self.expr(right, initialized)?;
+                if matches!(checked_left.ty, Type::Vector(_, _))
+                    || matches!(checked_right.ty, Type::Vector(_, _))
+                {
+                    return self.vector_binary(*op, checked_left, checked_right, source.span);
+                }
                 if matches!(checked_left.ty, Type::Fixed(_))
                     || matches!(checked_right.ty, Type::Fixed(_))
                 {
@@ -1962,6 +2021,9 @@ impl Checker<'_> {
                     ));
                 }
                 return Ok((ExprKind::Length(Box::new(value)), Type::I64));
+            }
+            if matches!(name.text.as_str(), "atan2" | "min" | "max" | "dot" | "norm") {
+                return self.numeric_builtin(name, arguments, initialized);
             }
             if let Some(host) = Host::from_name(&name.text).filter(|_| self.bundled_source) {
                 let (parameters, result) = host.signature();
@@ -2170,6 +2232,276 @@ impl Checker<'_> {
             }
         }
         Ok(index)
+    }
+
+    fn vector_binary(
+        &mut self,
+        op: Binary,
+        mut left: Expr,
+        mut right: Expr,
+        span: Span,
+    ) -> Result<Expr, Diagnostic> {
+        match op {
+            Binary::Add | Binary::Sub => {
+                let Type::Vector(item, length) = left.ty.clone() else {
+                    return Err(Diagnostic::new(
+                        "E0201",
+                        span,
+                        "vector addition and subtraction need two vectors of the same shape",
+                    ));
+                };
+                if vector_numeric_item(&left.ty).is_none() {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        span,
+                        format!(
+                            "vector arithmetic is not provided by {}",
+                            self.program.type_name(&left.ty)
+                        ),
+                    ));
+                }
+                self.require(right.span, &Type::Vector(item, length), &right.ty)?;
+                let ty = left.ty.clone();
+                Ok(Expr {
+                    kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                    ty,
+                    span,
+                })
+            }
+            Binary::Mul => {
+                if matches!(left.ty, Type::Vector(_, _)) && matches!(right.ty, Type::Vector(_, _)) {
+                    return Err(Diagnostic::new(
+                        "E0201",
+                        span,
+                        "vector products use dot(a, b); '*' scales a vector by a number",
+                    ));
+                }
+                if matches!(right.ty, Type::Vector(_, _)) {
+                    std::mem::swap(&mut left, &mut right);
+                }
+                let Some(item) = vector_numeric_item(&left.ty).cloned() else {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        span,
+                        format!(
+                            "vector scaling is not provided by {}",
+                            self.program.type_name(&left.ty)
+                        ),
+                    ));
+                };
+                right = self.coerce(right, &item)?;
+                let ty = left.ty.clone();
+                Ok(Expr {
+                    kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                    ty,
+                    span,
+                })
+            }
+            Binary::Div => {
+                let Some(item) = vector_numeric_item(&left.ty).cloned() else {
+                    return Err(Diagnostic::new(
+                        "E0201",
+                        span,
+                        "vector division needs a vector on the left and a number on the right",
+                    ));
+                };
+                if !matches!(item, Type::F32 | Type::F64) {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        span,
+                        "vector division needs a floating-point vector",
+                    ));
+                }
+                right = self.coerce(right, &item)?;
+                let ty = left.ty.clone();
+                Ok(Expr {
+                    kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                    ty,
+                    span,
+                })
+            }
+            _ => Err(Diagnostic::new(
+                "E0201",
+                span,
+                "this operator is not defined for vectors",
+            )),
+        }
+    }
+
+    fn numeric_builtin(
+        &mut self,
+        name: &Name,
+        arguments: &[(Option<Name>, syntax::Expr)],
+        initialized: &BTreeSet<usize>,
+    ) -> Result<(ExprKind, Type), Diagnostic> {
+        match name.text.as_str() {
+            "atan2" => {
+                let [(_, y), (_, x)] = arguments else {
+                    return Err(Diagnostic::new(
+                        "E0206",
+                        name.span,
+                        format!("'atan2' expects 2 arguments, got {}", arguments.len()),
+                    ));
+                };
+                let mut y = self.expr(y, initialized)?;
+                let mut x = self.expr(x, initialized)?;
+                if matches!(y.ty, Type::F32 | Type::F64) {
+                    x = self.coerce(x, &y.ty.clone())?;
+                } else if matches!(x.ty, Type::F32 | Type::F64) {
+                    y = self.coerce(y, &x.ty.clone())?;
+                }
+                if !matches!(y.ty, Type::F32 | Type::F64) {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        y.span,
+                        format!(
+                            "'atan2' is not provided by {}",
+                            self.program.type_name(&y.ty)
+                        ),
+                    ));
+                }
+                self.require(x.span, &y.ty.clone(), &x.ty)?;
+                self.uses_host_math = true;
+                let ty = y.ty.clone();
+                Ok((
+                    ExprKind::BinaryMath(BinaryMath::Atan2, Box::new(y), Box::new(x)),
+                    ty,
+                ))
+            }
+            "min" | "max" => {
+                let reduce = if name.text == "min" {
+                    Reduce::Min
+                } else {
+                    Reduce::Max
+                };
+                let binary = if name.text == "min" {
+                    BinaryMath::Min
+                } else {
+                    BinaryMath::Max
+                };
+                match arguments {
+                    [(_, value)] => {
+                        let value = self.expr(value, initialized)?;
+                        let Some(item) =
+                            vector_numeric_item(&value.ty)
+                                .cloned()
+                                .or_else(|| match &value.ty {
+                                    Type::Vector(item, _)
+                                        if matches!(item.as_ref(), Type::Fixed(_)) =>
+                                    {
+                                        Some((**item).clone())
+                                    }
+                                    _ => None,
+                                })
+                        else {
+                            return Err(Diagnostic::new(
+                                "E0213",
+                                value.span,
+                                format!("'{}' of one argument needs a numeric vector", name.text),
+                            ));
+                        };
+                        Ok((ExprKind::Reduce(reduce, Box::new(value)), item))
+                    }
+                    [(_, left), (_, right)] => {
+                        let mut left = self.expr(left, initialized)?;
+                        let mut right = self.expr(right, initialized)?;
+                        if matches!(left.ty, Type::F32 | Type::F64) {
+                            right = self.coerce(right, &left.ty.clone())?;
+                        } else if matches!(right.ty, Type::F32 | Type::F64) {
+                            left = self.coerce(left, &right.ty.clone())?;
+                        } else if matches!(left.ty, Type::Fixed(_))
+                            || matches!(right.ty, Type::Fixed(_))
+                        {
+                            let checked = fixed_binary(Binary::Lt, left, right, name.span)?;
+                            let ExprKind::Binary(_, left_expr, right_expr) = checked.kind else {
+                                unreachable!("fixed comparison");
+                            };
+                            left = *left_expr;
+                            right = *right_expr;
+                        }
+                        if !ordered_numeric(&left.ty) {
+                            return Err(Diagnostic::new(
+                                "E0222",
+                                left.span,
+                                format!(
+                                    "'{}' is not provided by {}",
+                                    name.text,
+                                    self.program.type_name(&left.ty)
+                                ),
+                            ));
+                        }
+                        self.require(right.span, &left.ty.clone(), &right.ty)?;
+                        let ty = left.ty.clone();
+                        Ok((
+                            ExprKind::BinaryMath(binary, Box::new(left), Box::new(right)),
+                            ty,
+                        ))
+                    }
+                    _ => Err(Diagnostic::new(
+                        "E0206",
+                        name.span,
+                        format!(
+                            "'{}' expects 1 vector or 2 numbers, got {}",
+                            name.text,
+                            arguments.len()
+                        ),
+                    )),
+                }
+            }
+            "dot" => {
+                let [(_, left), (_, right)] = arguments else {
+                    return Err(Diagnostic::new(
+                        "E0206",
+                        name.span,
+                        format!("'dot' expects 2 arguments, got {}", arguments.len()),
+                    ));
+                };
+                let left = self.expr(left, initialized)?;
+                let right = self.expr(right, initialized)?;
+                let Some(item) = vector_numeric_item(&left.ty).cloned() else {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        left.span,
+                        format!(
+                            "'dot' is not provided by {}",
+                            self.program.type_name(&left.ty)
+                        ),
+                    ));
+                };
+                self.require(right.span, &left.ty.clone(), &right.ty)?;
+                Ok((ExprKind::Dot(Box::new(left), Box::new(right)), item))
+            }
+            "norm" => {
+                let [(_, value)] = arguments else {
+                    return Err(Diagnostic::new(
+                        "E0206",
+                        name.span,
+                        format!("'norm' expects 1 argument, got {}", arguments.len()),
+                    ));
+                };
+                let value = self.expr(value, initialized)?;
+                let Some(item) = vector_numeric_item(&value.ty).cloned() else {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        value.span,
+                        format!(
+                            "'norm' is not provided by {}",
+                            self.program.type_name(&value.ty)
+                        ),
+                    ));
+                };
+                if !matches!(item, Type::F32 | Type::F64) {
+                    return Err(Diagnostic::new(
+                        "E0222",
+                        value.span,
+                        "'norm' needs a floating-point vector",
+                    ));
+                }
+                self.uses_host_math = true;
+                Ok((ExprKind::Norm(Box::new(value)), item))
+            }
+            _ => unreachable!("numeric builtin"),
+        }
     }
 }
 

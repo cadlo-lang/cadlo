@@ -554,13 +554,21 @@ fn specialize_functions(project: &mut Project) -> Result<(), Diagnostic> {
         }
         added = created.len();
     }
-    for source in &mut project.sources {
+    for (file, source) in project.sources.iter_mut().enumerate() {
+        publish_specialized_functions(&mut source.ast.root, file, None, &created);
         source
             .ast
             .root
             .functions
             .retain(|function| function.type_params.is_empty());
         for module in &mut source.ast.modules {
+            let module_name = module.name.text.clone();
+            publish_specialized_functions(
+                &mut module.scope,
+                file,
+                Some(module_name.as_str()),
+                &created,
+            );
             module
                 .scope
                 .functions
@@ -568,6 +576,44 @@ fn specialize_functions(project: &mut Project) -> Result<(), Diagnostic> {
         }
     }
     Ok(())
+}
+
+fn publish_specialized_functions(
+    scope: &mut Scope,
+    file: usize,
+    module: Option<&str>,
+    created: &[(usize, Option<String>, Function)],
+) {
+    let generics = scope
+        .functions
+        .iter()
+        .filter(|function| !function.type_params.is_empty())
+        .map(|function| function.name.text.clone())
+        .collect::<Vec<_>>();
+    if generics.is_empty() {
+        return;
+    }
+    let mut published = Vec::new();
+    for name in &scope.public {
+        if !generics.iter().any(|generic| generic == &name.text) {
+            continue;
+        }
+        for (created_file, created_module, function) in created {
+            if *created_file == file
+                && created_module.as_deref() == module
+                && function.name.text.starts_with(&format!("{}_", name.text))
+            {
+                published.push(Name {
+                    text: function.name.text.clone(),
+                    span: name.span,
+                });
+            }
+        }
+    }
+    scope
+        .public
+        .retain(|name| !generics.iter().any(|generic| generic == &name.text));
+    scope.public.extend(published);
 }
 
 fn collect_function_instances(

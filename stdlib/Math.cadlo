@@ -1,9 +1,11 @@
 module Math {
-    public clamp
+    public clamp, PI
+
+    const PI = 3.141592653589793
 
     # Clamp to an inclusive interval. The caller supplies lower <= upper.
     # Preserve the input if neither comparison is true, including NaN and signed zero.
-    fn clamp(value: F64, lower: F64, upper: F64) -> F64 {
+    fn clamp<T: Real>(value: T, lower: T, upper: T) -> T {
         if value < lower {
             return lower
         } else if value > upper {
