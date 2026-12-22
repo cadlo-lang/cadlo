@@ -103,16 +103,27 @@ pub(crate) fn legacy_diagnostics(source: &str, tokens: &[Token<'_>]) -> Vec<Diag
     diagnostics
 }
 
-/// Rewrite a 0.1 source. `Ok(None)` means it already uses the current syntax.
+/// Rewrite an older source to the current syntax. `Ok(None)` means it already uses it.
+///
+/// Two stages, each a no-op on source it does not apply to, so running the migration twice
+/// changes nothing: the 0.1 rewrite (`end`, `function`, `x::T`, `Vec{F64, 3}`), then the upgrade
+/// of 0.2 and 0.3 sources (`connect a -> b` to `connect a to b`, `#` comments to `//`).
 pub fn migrate_source(path: &str, source: &str) -> Result<Option<String>, String> {
     let (tokens, lexical) = syntax::lex(source);
     if let Some(error) = lexical.first() {
         return Err(error.render(path, source));
     }
-    if !is_legacy(&tokens) {
-        return Ok(None);
-    }
-    let mut analysis = analyze(source, &tokens);
+    let legacy = if is_legacy(&tokens) {
+        Some(migrate_legacy(path, source, &tokens)?)
+    } else {
+        None
+    };
+    let base = legacy.as_deref().unwrap_or(source);
+    Ok(upgrade_current(path, base)?.or(legacy))
+}
+
+fn migrate_legacy(path: &str, source: &str, tokens: &[Token<'_>]) -> Result<String, String> {
+    let mut analysis = analyze(source, tokens);
     if let Some(error) = analysis.errors.first() {
         return Err(
             Diagnostic::new("E0012", error.span, error.message.clone()).render(path, source)
@@ -138,6 +149,71 @@ pub fn migrate_source(path: &str, source: &str) -> Result<Option<String>, String
         return Err(format!(
             "{path}: the rewrite is not valid Cadlo; please report this\n{}",
             first.render(path, &output)
+        ));
+    }
+    Ok(output)
+}
+
+/// The arrow of each `connect` and the `#` that starts each comment, outside strings.
+fn upgrade_current(path: &str, source: &str) -> Result<Option<String>, String> {
+    let (tokens, lexical) = syntax::lex(source);
+    if let Some(error) = lexical.first() {
+        return Err(error.render(path, source));
+    }
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        if matches!(tokens[index].kind, Kind::Connect) {
+            let mut end = index + 1;
+            while end < tokens.len() && !matches!(tokens[end].kind, Kind::Newline | Kind::Arrow) {
+                end += 1;
+            }
+            if end < tokens.len() && matches!(tokens[end].kind, Kind::Arrow) {
+                edits.push((tokens[end].span.start, tokens[end].span.end, "to"));
+            }
+            index = end;
+        }
+        index += 1;
+    }
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut start = 0;
+    while start < source.len() {
+        let byte = source.as_bytes()[start];
+        match byte {
+            b'\n' => in_string = false,
+            b'"' if !in_string => in_string = true,
+            b'"' if !escaped => in_string = false,
+            b'#' if !in_string => {
+                edits.push((start, start + 1, "//"));
+                start += source[start..].find('\n').unwrap_or(source.len() - start);
+                continue;
+            }
+            b'/' if !in_string && source.as_bytes().get(start + 1) == Some(&b'/') => {
+                start += source[start..].find('\n').unwrap_or(source.len() - start);
+                continue;
+            }
+            _ => {}
+        }
+        escaped = in_string && byte == b'\\' && !escaped;
+        start += 1;
+    }
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    edits.sort_by_key(|edit| edit.0);
+    let mut output = String::with_capacity(source.len() + edits.len());
+    let mut position = 0;
+    for (from, to, text) in edits {
+        output.push_str(&source[position..from]);
+        output.push_str(text);
+        position = to;
+    }
+    output.push_str(&source[position..]);
+    if let Err(diagnostics) = syntax::parse(&output, 0) {
+        return Err(format!(
+            "{path}: the rewrite is not valid Cadlo; please report this\n{}",
+            diagnostics[0].render(path, &output)
         ));
     }
     Ok(Some(output))

@@ -2,6 +2,7 @@
   "name": "Cadlo",
   "scopeName": "source.cadlo",
   "patterns": [
+    { "name": "comment.line.double-slash.cadlo", "match": "//.*$" },
     { "name": "comment.line.number-sign.cadlo", "match": "#.*$" },
     {
       "name": "string.quoted.double.cadlo",
