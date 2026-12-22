@@ -413,6 +413,9 @@ impl ControllerHost {
             Type::Vector(item, length) => {
                 json!({ "vector": self.type_json(item), "length": length })
             }
+            Type::Matrix(item, rows, cols) => {
+                json!({ "matrix": self.type_json(item), "rows": rows, "cols": cols })
+            }
             // Rejected when the host is built.
             Type::String | Type::CsvTable | Type::Tuple(_) | Type::List(_) => Json::Null,
         }
@@ -529,6 +532,42 @@ impl ControllerHost {
                     .collect::<Result<Vec<_>, _>>()
                     .map(Value::Vector)
             }
+            Type::Matrix(item, rows, cols) => {
+                let row_values = json.as_array().ok_or_else(|| invalid("an array of rows"))?;
+                if row_values.len() != *rows {
+                    return Err(fault(
+                        "invalid-input",
+                        format!("{path} must have {rows} rows, found {}", row_values.len()),
+                    ));
+                }
+                let mut items = Vec::with_capacity(rows * cols);
+                for (row, row_json) in row_values.iter().enumerate() {
+                    let columns = row_json
+                        .as_array()
+                        .ok_or_else(|| invalid("an array of rows"))?;
+                    if columns.len() != *cols {
+                        return Err(fault(
+                            "invalid-input",
+                            format!(
+                                "{path}[{row}] must have {cols} columns, found {}",
+                                columns.len()
+                            ),
+                        ));
+                    }
+                    for (col, item_json) in columns.iter().enumerate() {
+                        items.push(self.json_value(
+                            item_json,
+                            item,
+                            &format!("{path}[{row}][{col}]"),
+                        )?);
+                    }
+                }
+                Ok(Value::Matrix {
+                    rows: *rows,
+                    cols: *cols,
+                    items,
+                })
+            }
             Type::String | Type::CsvTable | Type::Tuple(_) | Type::List(_) => Err(fault(
                 "invalid-input",
                 format!("{path} has a type the protocol cannot carry"),
@@ -582,6 +621,20 @@ impl ControllerHost {
                 .iter()
                 .enumerate()
                 .map(|(index, element)| self.value_json(element, item, &format!("{path}[{index}]")))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Json::Array),
+            (Value::Matrix { rows, cols, items }, Type::Matrix(item, _, _)) => (0..*rows)
+                .map(|row| {
+                    let start = row * cols;
+                    items[start..start + cols]
+                        .iter()
+                        .enumerate()
+                        .map(|(col, element)| {
+                            self.value_json(element, item, &format!("{path}[{row}][{col}]"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(Json::Array)
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map(Json::Array),
             _ => Err(fault(
@@ -642,7 +695,7 @@ fn error_response(id: &Json, error: &Fault) -> Json {
 }
 
 /// Whether a type can cross the protocol: scalars, payload-free enums, and
-/// records and fixed-size vectors of them.
+/// records, fixed-size vectors and fixed-size matrices of them.
 fn check_wire(program: &Program, ty: &Type) -> Result<(), String> {
     match ty {
         Type::Bool
@@ -667,7 +720,7 @@ fn check_wire(program: &Program, ty: &Type) -> Result<(), String> {
                     check_wire(program, ty).map_err(|reason| format!("field '{name}': {reason}"))
                 })
         }
-        Type::Vector(item, _) => check_wire(program, item),
+        Type::Vector(item, _) | Type::Matrix(item, _, _) => check_wire(program, item),
         Type::String | Type::CsvTable | Type::Tuple(_) | Type::List(_) => Err(format!(
             "{} is not carried by the protocol",
             program.type_name(ty)

@@ -107,10 +107,11 @@ Answers `{"ok": true}` and ends the process.
 | enum without payloads | string | The variant name; `describe` lists the variants. |
 | record | object | One key per field. |
 | `Vector<T, N>` | array | Exactly `N` elements. |
+| `Mat<T, R, C>` | array of arrays | Exactly `R` rows of `C` elements. |
 
-Records and vectors nest. Types the protocol cannot carry are `String`, `CsvTable`, `List`, tuples and enums with payloads. A controller whose input, output or calibration uses one is refused at start. (The controller subset already forbids most of them.)
+Records, vectors and matrices nest. Types the protocol cannot carry are `String`, `CsvTable`, `List`, tuples and enums with payloads. A controller whose input, output or calibration uses one is refused at start. (The controller subset already forbids most of them.)
 
-Types are described as `"bool"`, `"i64"`, `"f32"`, `"f64"`, `"duration"`, `"instant"`, `{"fixed": {"bits", "frac"}}`, `{"record": name, "fields": [{"name", "type"}]}`, `{"enum": name, "variants": [...]}` and `{"vector": type, "length": n}`.
+Types are described as `"bool"`, `"i64"`, `"f32"`, `"f64"`, `"duration"`, `"instant"`, `{"fixed": {"bits", "frac"}}`, `{"record": name, "fields": [{"name", "type"}]}`, `{"enum": name, "variants": [...]}`, `{"vector": type, "length": n}` and `{"matrix": type, "rows": r, "cols": c}`.
 
 ## Errors
 
@@ -124,7 +125,7 @@ Types are described as `"bool"`, `"i64"`, `"f32"`, `"f64"`, `"duration"`, `"inst
 | `invalid-parameter` | A value of the wrong kind, or one the calibration type does not accept. |
 | `invalid-tick` | `tick` missing, negative, not an integer, or not greater than the previous tick. |
 | `missing-input`, `unknown-input` | An input is absent, or one is not a port of the controller. |
-| `invalid-input` | A value of the wrong kind, a fixed-point value that does not fit, a wrong vector length, an unknown enum variant. |
+| `invalid-input` | A value of the wrong kind, a fixed-point value that does not fit, a wrong vector length or matrix shape, an unknown enum variant. |
 | `controller-fault` | The controller failed: an `assert` in the block, an arithmetic trap, an error in `init`. |
 | `non-finite-output` | An output is infinite or not a number. JSON cannot carry it, and a controller that produces one is broken. |
 

@@ -2432,11 +2432,7 @@ impl Checker<'_> {
                         ),
                     ));
                 }
-                self.require(
-                    right.span,
-                    &Type::Matrix(item, rows, cols),
-                    &right.ty,
-                )?;
+                self.require(right.span, &Type::Matrix(item, rows, cols), &right.ty)?;
                 let ty = left.ty.clone();
                 Ok(Expr {
                     kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),

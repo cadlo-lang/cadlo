@@ -1182,12 +1182,7 @@ fn emit_matrix_binary(
     }
 }
 
-fn matrix_dot(
-    item: &Type,
-    length: usize,
-    row: &str,
-    right: &dyn Fn(usize) -> String,
-) -> String {
+fn matrix_dot(item: &Type, length: usize, row: &str, right: &dyn Fn(usize) -> String) -> String {
     let mut terms = Vec::new();
     for index in 0..length {
         let product = match item {

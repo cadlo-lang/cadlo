@@ -37,7 +37,11 @@ pub enum Value {
     I64(i64),
     F32(f32),
     F64(f64),
-    Fixed { raw: i64, bits: u8, frac: u8 },
+    Fixed {
+        raw: i64,
+        bits: u8,
+        frac: u8,
+    },
     Duration(i64),
     Instant(i64),
     String(String),
@@ -182,11 +186,7 @@ impl Program {
                 items.len() == *size && items.iter().all(|value| self.value_matches(value, item))
             }
             (
-                Value::Matrix {
-                    rows,
-                    cols,
-                    items,
-                },
+                Value::Matrix { rows, cols, items },
                 Type::Matrix(item, expected_rows, expected_cols),
             ) => {
                 *rows == *expected_rows
@@ -845,11 +845,8 @@ fn matrix_binary(op: Binary, left: Value, right: Value) -> Value {
             let mut items = Vec::with_capacity(rows * cols);
             for row in 0..rows {
                 for col in 0..cols {
-                    let mut total = binary(
-                        Binary::Mul,
-                        left[row * inner].clone(),
-                        right[col].clone(),
-                    );
+                    let mut total =
+                        binary(Binary::Mul, left[row * inner].clone(), right[col].clone());
                     for k in 1..inner {
                         total = binary(
                             Binary::Add,
@@ -877,11 +874,7 @@ fn matrix_binary(op: Binary, left: Value, right: Value) -> Value {
         ) => {
             let mut items = Vec::with_capacity(rows);
             for row in 0..rows {
-                let mut total = binary(
-                    Binary::Mul,
-                    matrix[row * cols].clone(),
-                    vector[0].clone(),
-                );
+                let mut total = binary(Binary::Mul, matrix[row * cols].clone(), vector[0].clone());
                 for col in 1..cols {
                     total = binary(
                         Binary::Add,
@@ -897,15 +890,7 @@ fn matrix_binary(op: Binary, left: Value, right: Value) -> Value {
             }
             Value::Vector(items)
         }
-        (
-            Binary::Mul,
-            Value::Matrix {
-                rows,
-                cols,
-                items,
-            },
-            scale,
-        ) => Value::Matrix {
+        (Binary::Mul, Value::Matrix { rows, cols, items }, scale) => Value::Matrix {
             rows,
             cols,
             items: items
@@ -913,15 +898,7 @@ fn matrix_binary(op: Binary, left: Value, right: Value) -> Value {
                 .map(|item| binary(Binary::Mul, item, scale.clone()))
                 .collect(),
         },
-        (
-            Binary::Mul,
-            scale,
-            Value::Matrix {
-                rows,
-                cols,
-                items,
-            },
-        ) => Value::Matrix {
+        (Binary::Mul, scale, Value::Matrix { rows, cols, items }) => Value::Matrix {
             rows,
             cols,
             items: items
@@ -929,15 +906,7 @@ fn matrix_binary(op: Binary, left: Value, right: Value) -> Value {
                 .map(|item| binary(Binary::Mul, scale.clone(), item))
                 .collect(),
         },
-        (
-            Binary::Div,
-            Value::Matrix {
-                rows,
-                cols,
-                items,
-            },
-            scale,
-        ) => Value::Matrix {
+        (Binary::Div, Value::Matrix { rows, cols, items }, scale) => Value::Matrix {
             rows,
             cols,
             items: items

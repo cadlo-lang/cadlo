@@ -166,7 +166,7 @@ test "a function test needs no exported block" {
 test "a block test names its own blocks" {
     block source = Blocks.Constant(value = 1.5)
     block dut = Tripler()
-    connect source.y -> dut.u
+    connect source.y to dut.u
     run every 10 ms for 50 ms
     assert always: dut.y == 4.5
 }
