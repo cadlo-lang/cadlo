@@ -121,6 +121,30 @@ export fn step(previous: I64, input: I64) -> (I64, I64) {
 }
 "#;
 
+const TWO_BLOCKS_WITH_A_TEST: &str = r#"block Doubler {
+    input u: F64
+    output y: F64
+    step {
+        y = 2.0 * u
+    }
+}
+
+block Tripler {
+    input u: F64
+    output y: F64
+    step {
+        y = 3.0 * u
+    }
+}
+
+export Doubler every 10 ms
+export Tripler every 10 ms
+
+test "arithmetic" {
+    assert 1.0 + 1.0 == 2.0
+}
+"#;
+
 const SUPERVISOR: &str = include_str!("../examples/thermal/supervisor.cadlo");
 
 struct Host {
@@ -537,6 +561,21 @@ fn a_controller_written_as_functions_has_no_block_and_names_its_bare_ports() {
     host.ok("initialize", json!({ "period_ns": 1_000_000_000_i64 }));
     assert_eq!(host.step(0, json!({ "input": 5 }))["output"], 5);
     assert_eq!(host.step(1, json!({ "input": 5 }))["output"], 6);
+    host.close();
+}
+
+#[test]
+fn a_block_can_be_served_from_a_source_that_also_holds_a_test() {
+    // cadlo-lang/cadlo#47: a test in the source made `--block` fail.
+    let scratch = Scratch::new();
+    let path = scratch.write("two.cadlo", TWO_BLOCKS_WITH_A_TEST);
+    let mut host = Host::start_with(&path, &["--block", "Tripler"]);
+    assert_eq!(
+        host.ok("describe", json!({}))["controller"]["block"],
+        "Tripler"
+    );
+    host.ok("initialize", json!({}));
+    assert_eq!(host.step(0, json!({ "u": 2.0 }))["y"], 6.0);
     host.close();
 }
 

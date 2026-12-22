@@ -1,6 +1,5 @@
 use crate::{application, calibration_cli, plot};
 use cadlo::testing::{self, LocatedTest, Snapshot, TestFailure, TestOutcome};
-use cadlo::Program;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -74,7 +73,7 @@ fn run_native_one(
         .lines()
         .any(|line| line.starts_with("INVARIANT ") || line.contains('='))
     {
-        return judge_native_block(path, located, calibration, &stdout);
+        return judge_native_block(located, &stdout);
     }
     if !result.status.success() {
         let message = String::from_utf8_lossy(&result.stderr)
@@ -105,17 +104,9 @@ fn run_native_one(
     })
 }
 
-fn judge_native_block(
-    path: &Path,
-    located: &LocatedTest,
-    calibration: &[(String, String)],
-    stdout: &str,
-) -> Result<TestOutcome, String> {
+fn judge_native_block(located: &LocatedTest, stdout: &str) -> Result<TestOutcome, String> {
     let period = testing::block_period(&located.test)?;
     let duration = testing::block_duration(&located.test)?;
-    let mut program = Program::load(path)?;
-    program.set_calibration(calibration)?;
-    let _ = program;
     let mut snapshots = Vec::new();
     for line in stdout.lines().filter(|line| !line.is_empty()) {
         if let Some(tick) = line.strip_prefix("INVARIANT ") {

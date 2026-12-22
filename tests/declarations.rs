@@ -134,6 +134,65 @@ test "always never eventually after and at" {
 }
 "#;
 
+const SEVERAL_EXPORTS: &str = r#"import std.Blocks
+
+block Doubler {
+    input u: F64
+    output y: F64
+    step {
+        y = 2.0 * u
+    }
+}
+
+block Tripler {
+    input u: F64
+    output y: F64
+    step {
+        y = 3.0 * u
+    }
+}
+
+export Doubler every 10 ms
+export Tripler every 10 ms
+
+fn twice(x: F64) -> F64 {
+    return 2.0 * x
+}
+
+test "a function test needs no exported block" {
+    assert twice(2.0) == 4.0
+}
+
+test "a block test names its own blocks" {
+    block source = Blocks.Constant(value = 1.5)
+    block dut = Tripler()
+    connect source.y -> dut.u
+    run every 10 ms for 50 ms
+    assert always: dut.y == 4.5
+}
+"#;
+
+#[test]
+fn a_source_that_exports_several_blocks_can_also_hold_tests() {
+    // `--block` picks the block to check or serve; tests, which name the blocks they use or none,
+    // need no choice (cadlo-lang/cadlo#47).
+    let scratch = Scratch::new();
+    let path = scratch.write("several.cadlo", SEVERAL_EXPORTS);
+    for block in ["Doubler", "Tripler"] {
+        success(cadlo().args(["check", &path, "--controller", "--block", block]));
+    }
+    let output = success(cadlo().args(["test", &path]));
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(report.matches("PASS").count() == 2, "{report}");
+    success(cadlo().args(["test", &path, "--native", "--offline"]));
+
+    // Without a block the controller is still ambiguous, and says so.
+    let failed = failure(cadlo().args(["check", &path, "--controller"]));
+    assert!(failed.contains("pick one with --block"), "{failed}");
+    let failed = failure(cadlo().args(["check", &path, "--controller", "--block", "Nope"]));
+    assert!(failed.contains("unknown exported block 'Nope'"), "{failed}");
+}
+
 #[test]
 fn function_and_block_tests_run_in_both_backends() {
     let scratch = Scratch::new();
