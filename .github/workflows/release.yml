@@ -19,7 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          # Built on the oldest image we support so the binary runs on older glibc: a newer
+          # image links symbols such as atan2f@GLIBC_2.43 that most systems do not have yet.
+          - runner: ubuntu-24.04
             platform: linux-x64
             executable: cadlo
           - runner: windows-latest
@@ -39,6 +41,12 @@ jobs:
         run: cargo +stable test --locked
       - name: Build
         run: cargo +stable build --release --locked --bin cadlo
+      - name: Check the glibc the binary needs
+        if: runner.os == 'Linux'
+        run: |
+          newest=$(objdump -T target/release/cadlo | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "The binary needs up to $newest"
+          [ "$(printf '%s\n' "$newest" GLIBC_2.39 | sort -V | tail -1)" = GLIBC_2.39 ]
       - name: Package
         shell: pwsh
         env:
