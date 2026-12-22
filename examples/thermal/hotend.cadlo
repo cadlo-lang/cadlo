@@ -1,9 +1,6 @@
 import std.Blocks
 
-block def HotendController {
-    types {
-        Signal = F64
-    }
+block def HotendController<Signal: Real = F64> {
     input temperature_c: Signal
     input setpoint_c: Signal
     output heater: Signal

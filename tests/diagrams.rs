@@ -28,7 +28,7 @@ fn a_composite_diagram_shows_the_derived_execution_order() {
         .iter()
         .find(|node| node.id == "instance:hotend_controller.error")
         .unwrap();
-    assert_eq!(instance.location.line, 11);
+    assert_eq!(instance.location.line, 8);
 }
 
 #[test]

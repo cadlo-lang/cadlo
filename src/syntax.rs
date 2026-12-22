@@ -139,13 +139,14 @@ pub struct ExportBlock {
 pub struct TypeParam {
     pub name: Name,
     pub bound: Name,
+    /// The type used when a usage gives no argument: `<T: Real = F64>`.
+    pub default: Option<TypeRef>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Block {
     pub name: Name,
     pub type_params: Vec<TypeParam>,
-    pub types: Vec<(Name, TypeRef)>,
     pub params: Vec<Port>,
     pub calibrations: Vec<Port>,
     pub inputs: Vec<Port>,
@@ -1066,7 +1067,6 @@ impl<'a> Parser<'a> {
         let mut block = Block {
             name,
             type_params,
-            types: Vec::new(),
             params: Vec::new(),
             calibrations: Vec::new(),
             inputs: Vec::new(),
@@ -1119,17 +1119,14 @@ impl<'a> Parser<'a> {
             } else if self.at_name("from") {
                 block.any_transitions.push(self.any_transitions()?);
             } else if self.at_name("types") {
-                if !block.types.is_empty() {
-                    return Err(Diagnostic::new(
-                        "E0002",
-                        self.token().span,
-                        "a block declares types once",
-                    ));
-                }
-                block.types = self.type_map()?;
+                return Err(Diagnostic::new(
+                    "E0002",
+                    self.token().span,
+                    "a block has no `types` map: make the type a generic parameter, `block def Name<Signal: Real = F64> { ... }`, and bind it where the block is used",
+                ));
             } else {
                 return Err(self.expected(
-                    "a block member (param, calibration, input, output, var, types, block, connect, init, step, state, or from any)",
+                    "a block member (param, calibration, input, output, var, block, connect, init, step, state, or from any)",
                 ));
             }
             self.lines();
@@ -1414,7 +1411,16 @@ impl<'a> Parser<'a> {
                     span: name.span,
                 }
             };
-            params.push(TypeParam { name, bound });
+            let default = if self.eat(Kind::Assign) {
+                Some(self.ty()?)
+            } else {
+                None
+            };
+            params.push(TypeParam {
+                name,
+                bound,
+                default,
+            });
             if self.eat_op(Binary::Gt) {
                 break;
             }
@@ -1442,24 +1448,6 @@ impl<'a> Parser<'a> {
             return Err(self.expected("a type argument"));
         }
         Ok(args)
-    }
-
-    fn type_map(&mut self) -> Parsed<Vec<(Name, TypeRef)>> {
-        self.take();
-        self.expect(Kind::LeftBrace, "'{' after `types`")?;
-        let mut types = Vec::new();
-        self.lines();
-        while !self.at(Kind::RightBrace) {
-            let name = self.name()?;
-            self.expect(Kind::Assign, "'=' after the type name")?;
-            let ty = self.ty()?;
-            types.push((name, ty));
-            self.line_end()?;
-            self.lines();
-        }
-        self.take();
-        self.line_end()?;
-        Ok(types)
     }
 
     fn connect(&mut self) -> Parsed<Connect> {

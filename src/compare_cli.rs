@@ -48,10 +48,17 @@ pub fn run(options: &[String], stdout: &mut impl Write) -> Result<(), String> {
         None => default_samples(),
     };
     let report = compare(&float, &fixed, &samples)?;
+    let bindings = types
+        .iter()
+        .map(|(name, ty)| format!("{name} = {ty}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    eprintln!("Comparing the declared types with {bindings}");
     stdout
         .write_all(report.as_bytes())
         .map_err(|error| error.to_string())?;
     let _ = fs::remove_file(&fixed_path);
+    let _ = fs::remove_file(Path::new(&fixed_path).with_file_name("Cadlo.toml"));
     if let Some(parent) = Path::new(&fixed_path).parent() {
         let _ = fs::remove_dir(parent);
     }
@@ -65,12 +72,10 @@ fn parse_binding(text: &str) -> Result<(String, String), String> {
     Ok((name.trim().into(), ty.trim().into()))
 }
 
+/// Writes the source into a scratch directory beside a `Cadlo.toml` whose `[types]` table binds
+/// the exported block's type parameters by name, so the copy builds with those types.
 fn write_typed_copy(source: &str, types: &[(String, String)]) -> Result<String, String> {
     let original = fs::read_to_string(source).map_err(|error| format!("{source}: {error}"))?;
-    let mut rewritten = original;
-    for (name, ty) in types {
-        rewritten = rewrite_type_binding(&rewritten, name, ty);
-    }
     let dir = std::env::temp_dir().join(format!(
         "cadlo-compare-{}-{}",
         std::process::id(),
@@ -85,31 +90,13 @@ fn write_typed_copy(source: &str, types: &[(String, String)]) -> Result<String, 
             .file_name()
             .unwrap_or_else(|| std::ffi::OsStr::new("controller.cadlo")),
     );
-    fs::write(&path, rewritten).map_err(|error| error.to_string())?;
-    Ok(path.display().to_string())
-}
-
-fn rewrite_type_binding(source: &str, name: &str, ty: &str) -> String {
-    let mut output = String::new();
-    for line in source.lines() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix(name) {
-            let rest = rest.trim_start();
-            if let Some(value) = rest.strip_prefix('=') {
-                let indent = &line[..line.len() - trimmed.len()];
-                output.push_str(indent);
-                output.push_str(name);
-                output.push_str(" = ");
-                output.push_str(ty);
-                output.push('\n');
-                let _ = value;
-                continue;
-            }
-        }
-        output.push_str(line);
-        output.push('\n');
+    fs::write(&path, original).map_err(|error| error.to_string())?;
+    let mut manifest = String::from("[types]\n");
+    for (name, ty) in types {
+        manifest.push_str(&format!("{name} = \"{ty}\"\n"));
     }
-    output
+    fs::write(dir.join("Cadlo.toml"), manifest).map_err(|error| error.to_string())?;
+    Ok(path.display().to_string())
 }
 
 fn default_samples() -> Vec<Vec<(String, f64)>> {

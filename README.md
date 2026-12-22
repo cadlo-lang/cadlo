@@ -10,10 +10,7 @@ import std.Blocks
 module ThermalController {
     public Controller, State, Input, init, step
 
-    block def Controller {
-        types {
-            Signal = F64
-        }
+    block def Controller<Signal: Real = F64> {
         input temperature_c: Signal
         input setpoint_c: Signal
         output heater: Signal
@@ -60,7 +57,7 @@ The [getting-started guide](docs/getting-started.md) takes about 15 minutes: wri
 | --- | --- |
 | `cadlo check FILE` | Type-check a program and its imports. Add `--controller` to check the controller subset. Add `--block NAME` when a source exports several blocks. With `--controller`, `--trace CSV` fills missing port ranges from a recorded trace and `--word I16\|I32\|I64` suggests a fixed-point fraction length per signal. |
 | `cadlo test FILE` | Run every `test` in the file and its imports, in the interpreter. Add `--native` to run them as generated Rust, and `--calibration NAME=VALUE` to override a calibration value. |
-| `cadlo compare FILE` | Replay the same inputs through the `F64` and the fixed-point instances of a controller and report the error per signal. `--types Name=Type` binds a type role, `--trace CSV` supplies the inputs. |
+| `cadlo compare FILE` | Replay the same inputs through the `F64` and the fixed-point instances of a controller and report the error per signal. `--types Name=Type` binds a type parameter of the exported block by name, `--trace CSV` supplies the inputs. |
 | `cadlo run FILE` | Interpret a program's `main`. |
 | `cadlo emit-rust FILE --output FILE.rs` | Generate a Rust library with the controller's `init` and `step`. |
 | `cadlo build FILE --output EXE` | Build a native executable from a program through Cargo. |

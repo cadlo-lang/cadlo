@@ -370,17 +370,18 @@ block def PI<T: Real> {
 | Constants | Converted at compile time; the compiler reports the quantization error and rejects a value that does not fit |
 | Conversions | Explicit, as for every other numeric type |
 
-**Type map.** An algorithm names roles, and the top-level block or the build configuration binds them, so one source builds for every target:
+**Type roles.** An algorithm names its numeric roles as type parameters of its definition, with a constraint and a default, and each usage binds them, so one source builds for every target. A child usage forwards a role explicitly, as `PI<Signal>` does below; nothing is inherited by name.
 
 ```cadlo
-block def HotendController {
-    types {
-        Signal = Fixed<I16, 6>
-        Accumulator = Fixed<I32, 16>
-    }
+block def HotendController<Signal: Real = F64, Accumulator: Real = F64> {
     block pi: PI<Signal>(kp = 2.0, ki = 0.1)
 }
+
+export block reference: HotendController every 50 ms
+export block production: HotendController<Fixed<I16, 6>, Fixed<I32, 16>> every 50 ms
 ```
+
+`:` constrains and `=` defaults; a usage that gives fewer type arguments than the definition has parameters takes the defaults for the rest. `cadlo compare --types Signal=Fixed<I32, 16>` and `[types]` in `Cadlo.toml` bind a role of the exported block by name for one run without editing the source.
 
 **Proving the fixed-point version.**
 

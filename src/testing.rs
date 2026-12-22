@@ -294,7 +294,6 @@ fn inject_block_test(project: &mut Project, test: &Test, period: i64) -> Result<
     let mut block = Block {
         name: ident(&name, test.span),
         type_params: Vec::new(),
-        types: Vec::new(),
         params: Vec::new(),
         calibrations: Vec::new(),
         inputs: Vec::new(),
