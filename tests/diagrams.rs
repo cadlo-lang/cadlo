@@ -93,17 +93,17 @@ fn a_state_diagram_shows_priorities_and_star_transitions() {
         .iter()
         .find(|view| view.kind == "states")
         .unwrap();
-    assert!(view.svg.contains("1. not enable"), "{}", view.svg);
+    assert!(view.svg.contains("1. [not enable]"), "{}", view.svg);
     assert!(
-        view.svg.contains("2. temperature &gt;= 481.15 [K]")
-            || view.svg.contains("2. temperature >= 481.15 [K]"),
+        view.svg.contains("2. [temperature &gt;= 481.15 [K]")
+            || view.svg.contains("2. [temperature >= 481.15 [K]"),
         "{}",
         view.svg
     );
     assert!(
         view.svg
-            .contains("* not sensor_ok or temperature &gt; 553.15 [K]")
-            || view.svg.contains("* not sensor_ok"),
+            .contains("* [not sensor_ok or temperature &gt; 553.15 [K]")
+            || view.svg.contains("* [not sensor_ok"),
         "{}",
         view.svg
     );
@@ -119,6 +119,151 @@ fn a_state_diagram_shows_priorities_and_star_transitions() {
         .find(|node| node.kind == "transition" && node.label.starts_with('*'))
         .unwrap();
     assert_eq!(star.location.line, 27);
+}
+
+#[test]
+fn drive_state_transitions_route_around_state_boxes() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/bldc/current_control.cadlo");
+    let document = cadlo::Program::diagram(&path, None).unwrap();
+    let svg = document.svg().unwrap();
+    let state_prefix = format!("<g data-id=\"state:{}.", document.block);
+    let transition_prefix = format!("<g data-id=\"transition:{}.", document.block);
+    let coordinates = |tag: &str, key: &str| -> f64 {
+        tag.split_once(&format!(" {key}=\""))
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+            .parse()
+            .unwrap()
+    };
+    let boxes = svg
+        .split(&state_prefix)
+        .skip(1)
+        .map(|group| {
+            let rect = group
+                .split_once("<rect ")
+                .unwrap()
+                .1
+                .split_once("/>")
+                .unwrap()
+                .0;
+            (
+                coordinates(&format!(" {rect}"), "x"),
+                coordinates(rect, "y"),
+                coordinates(rect, "width"),
+                coordinates(rect, "height"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let paths = svg
+        .split(&transition_prefix)
+        .skip(1)
+        .filter_map(|group| {
+            let group = group.split_once("</g>").unwrap().0;
+            let path = group.split_once("<path d=\"")?.1.split_once('"')?.0;
+            assert!(
+                group.contains("<text"),
+                "Each transition must have a guard label"
+            );
+            let points = path
+                .trim_start_matches('M')
+                .split('L')
+                .map(|point| {
+                    let (x, y) = point.split_once(' ').unwrap();
+                    (x.parse::<f64>().unwrap(), y.parse::<f64>().unwrap())
+                })
+                .collect::<Vec<_>>();
+            Some(points)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(boxes.len(), 4);
+    assert_eq!(paths.len(), 6);
+    for path in &paths {
+        for segment in path.windows(2) {
+            let [(x1, y1), (x2, y2)] = segment else {
+                unreachable!()
+            };
+            for &(x, y, w, h) in &boxes {
+                let intersects = if (x1 - x2).abs() < 0.01 {
+                    *x1 > x && *x1 < x + w && y1.min(*y2) < y + h && y1.max(*y2) > y
+                } else {
+                    *y1 > y && *y1 < y + h && x1.min(*x2) < x + w && x1.max(*x2) > x
+                };
+                assert!(
+                    !intersects,
+                    "Transition intersects a state box: {segment:?}"
+                );
+            }
+        }
+    }
+    let extent = |path: &[(f64, f64)]| {
+        path.windows(2)
+            .map(|pair| {
+                let [(a, b), (c, d)] = pair else {
+                    unreachable!()
+                };
+                (a.min(*c), b.min(*d), a.max(*c), b.max(*d))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (index, path) in paths.iter().enumerate() {
+        for other in &paths[index + 1..] {
+            for (x1, y1, x2, y2) in extent(path) {
+                for (a, b, c, d) in extent(other) {
+                    assert!(
+                        x2 < a || c < x1 || y2 < b || d < y1,
+                        "Drive transitions cross"
+                    );
+                }
+            }
+        }
+    }
+    assert!(svg.contains("Global transitions"));
+    assert!(svg.contains("entry /"));
+}
+
+#[test]
+fn drive_test_diagram_links_composition_to_nested_statechart() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/bldc/current_control.cadlo");
+    let name = "drive starts a free shaft and holds 600 rpm";
+    let diagram = cadlo::testing::diagram_test(&path, None, name).unwrap();
+    assert_eq!(diagram.views[0].kind, "blocks");
+    assert!(diagram.views[0]
+        .svg
+        .contains(&format!("data-view=\"{name}.drive\"")));
+    assert!(diagram.views[0]
+        .nodes
+        .iter()
+        .any(|node| node.label.contains("plant.hall_code")));
+    assert!(diagram.views[0].svg.contains("every 100 us"));
+    let view_box = diagram.views[0]
+        .svg
+        .split_once("viewBox=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    assert!(
+        view_box
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+            < 1200.0
+    );
+    let statechart = diagram
+        .views
+        .iter()
+        .find(|view| view.name == format!("{name}.drive"))
+        .unwrap();
+    assert_eq!(statechart.kind, "states");
+    assert!(statechart.svg.contains("Global transitions"));
 }
 
 #[test]

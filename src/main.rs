@@ -36,7 +36,7 @@ Usage:
   cadlo emit-rust <source.cadlo> [--output <library.rs>]
   cadlo compare <source.cadlo> [--types Name=Type] [--trace <inputs.csv>]
   cadlo plot <trace.csv> [--x <column>] [--series <column>]... [--output <plot.html|plot.svg>] [--no-open]
-  cadlo diagram <source.cadlo> [--block <name>] [--json] [--stdin] [--output <diagram.svg>]
+  cadlo diagram <source.cadlo> [--block <name> | --test <name>] [--json] [--stdin] [--output <diagram.svg>]
 
 Supports typed controllers, local imports, thermal replay, and BLDC current-vector checks.";
 
@@ -191,6 +191,7 @@ fn read(path: &str) -> Result<String, String> {
 
 fn diagram_cli(source: &str, options: &[String], stdout: &mut impl Write) -> Result<(), String> {
     let mut block = None;
+    let mut test = None;
     let mut json = false;
     let mut stdin = false;
     let mut output = None;
@@ -202,6 +203,15 @@ fn diagram_cli(source: &str, options: &[String], stdout: &mut impl Write) -> Res
                     options
                         .get(index + 1)
                         .ok_or("--block needs a name")?
+                        .as_str(),
+                );
+                index += 2;
+            }
+            "--test" => {
+                test = Some(
+                    options
+                        .get(index + 1)
+                        .ok_or("--test needs a name")?
                         .as_str(),
                 );
                 index += 2;
@@ -234,7 +244,14 @@ fn diagram_cli(source: &str, options: &[String], stdout: &mut impl Write) -> Res
     } else {
         None
     };
-    let document = cadlo::diagram_source(Path::new(source), text.as_deref(), block)?;
+    if test.is_some() && block.is_some() {
+        return Err("choose --test or --block, not both".into());
+    }
+    let document = if let Some(test) = test {
+        cadlo::testing::diagram_test(Path::new(source), text.as_deref(), test)?
+    } else {
+        cadlo::diagram_source(Path::new(source), text.as_deref(), block)?
+    };
     let body = if json {
         document.json()
     } else {

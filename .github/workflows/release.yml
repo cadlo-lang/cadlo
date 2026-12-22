@@ -80,6 +80,10 @@ jobs:
           & $cadlo emit-rust examples/closed-loop/ThermalController.cadlo --output thermal.rs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath thermal.rs)) { throw 'The Rust output is missing.' }
+      - name: Generate the website example bundle
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: ./scripts/package-website-assets.ps1 -Binary target/release/cadlo
       - uses: actions/upload-artifact@v7
         with:
           name: cadlo-${{ matrix.platform }}
@@ -87,6 +91,7 @@ jobs:
             target/distribution/*.zip
             target/distribution/*.tar.gz
             target/distribution/*.sha256
+            target/distribution/*-website.json
           if-no-files-found: error
 
   extension:
