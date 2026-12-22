@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Lowered {
     pub trace_names: Vec<String>,
     pub ranges: Option<crate::ranges::Block>,
+    pub signature: Option<crate::ir::PortSignature>,
 }
 
 #[derive(Clone)]
@@ -83,6 +84,7 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
         return Ok(Lowered {
             trace_names: Vec::new(),
             ranges: None,
+            signature: None,
         });
     }
     let tree = check_tree(project, selected)?;
@@ -93,6 +95,7 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
         .map(|item| item.def.block.name.text.clone());
     let mut trace_names = Vec::new();
     let mut ranges = None;
+    let mut signature = None;
     for (file, module, export) in all_exports(project) {
         if file == 0 && chosen.as_deref() != Some(export.name.text.as_str()) {
             continue;
@@ -108,6 +111,7 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
         let period = duration_ns(&export.period)?;
         check_nested_after(project, &tree.checked, item, period)?;
         if file == 0 {
+            signature = Some(port_signature(item));
             trace_names = paths(project, &tree.checked, item, "")?;
             ranges = Some(range_block(
                 project,
@@ -131,7 +135,26 @@ pub fn lower(project: &mut Project, selected: Option<&str>) -> Result<Lowered, D
     Ok(Lowered {
         trace_names,
         ranges,
+        signature,
     })
+}
+
+/// The ports of the exported block as a host sees them: names and units.
+fn port_signature(item: &Checked) -> crate::ir::PortSignature {
+    let ports = |ports: &[PortInfo]| {
+        ports
+            .iter()
+            .map(|port| crate::ir::PortUnit {
+                name: port.name.clone(),
+                unit: port.unit.as_ref().map(|unit| unit.factors().clone()),
+            })
+            .collect()
+    };
+    crate::ir::PortSignature {
+        inputs: ports(&item.inputs),
+        outputs: ports(&item.outputs),
+        calibrations: ports(&item.calibrations),
+    }
 }
 
 pub(crate) fn check_tree(

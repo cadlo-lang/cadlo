@@ -29,6 +29,7 @@ Usage:
   cadlo fmt --migrate <source.cadlo|directory>...
   cadlo run <source.cadlo> --trace <thermal-trace.csv> [--calibration <name=value>]
   cadlo run <source.cadlo> --current-vectors <current-vectors.csv>
+  cadlo host <source.cadlo> [<init-entry> <step-entry>]
   cadlo run <source.cadlo> --current-stdio
   cadlo run <source.cadlo> --hall-stdio
   cadlo run <source.cadlo> --drive-stdio
@@ -69,6 +70,13 @@ fn dispatch(mut args: Vec<String>) -> Result<ExitCode, String> {
     }
     let mut stdout = io::stdout().lock();
     run(&args, &mut stdout).map(|()| ExitCode::SUCCESS)
+}
+
+/// Serve the controller protocol (`docs/controller-protocol.md`) on stdin and stdout.
+fn host(source: &str, init: &str, step: &str, stdout: &mut impl Write) -> Result<(), String> {
+    let program = Program::load_controller(source, init, step)?;
+    cadlo::controller_host::ControllerHost::new(program, init, step)?
+        .serve(io::stdin().lock(), stdout)
 }
 
 fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
@@ -117,6 +125,8 @@ fn run(args: &[String], stdout: &mut impl Write) -> Result<(), String> {
                 bldc::replay(&program, &samples).map_err(|error| format!("{trace}: {error}"))?;
             writeln!(stdout, "Verified {count} current vectors").map_err(|error| error.to_string())
         }
+        [command, source] if command == "host" => host(source, "init", "step", stdout),
+        [command, source, init, step] if command == "host" => host(source, init, step, stdout),
         [command, source, flag] if command == "run" && flag == "--current-stdio" => {
             bldc::serve(&Program::load(source)?, io::stdin().lock(), stdout)
         }

@@ -88,6 +88,7 @@ These documents describe the language in 0.2 and its future direction.
 
 - [Language design](docs/language.md): blocks, composition, states, time, numeric types, contracts and testing.
 - [Controller subset v1](docs/controller-subset.md): the periodic controller contract that Cadlo checks.
+- [Controller protocol](docs/controller-protocol.md): how a host such as Run42 runs a controller in a separate process (`cadlo host`).
 - [Standard library](docs/standard-library.md) and [packages](docs/packages.md).
 - [Compiler and execution](docs/compiler.md) and [startup and library reuse](docs/startup.md).
 - [Editor tooling](docs/editor-tooling.md), [plotting](docs/plotting.md) and [tracing](docs/tracing.md).
