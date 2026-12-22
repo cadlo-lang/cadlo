@@ -167,6 +167,7 @@ pub enum ExprKind {
     Norm(Box<Expr>),
     ToF64(Box<Expr>),
     ToF32(Box<Expr>),
+    ToInt(IntRound, Box<Expr>),
     Abs(Box<Expr>),
     Length(Box<Expr>),
     Host(Host, Vec<Expr>),
@@ -242,6 +243,53 @@ impl Host {
             Self::FormatInteger => (&[I64], String),
             Self::Concat => (&[String, String], String),
             Self::PrintLine | Self::ErrorLine => (&[String], Bool),
+        }
+    }
+}
+
+/// How a float becomes an `I64`: `Exact` traps unless the value is already an integer, as Julia's
+/// `Int(x)` throws; the others follow `floor`, `trunc` and `round` (ties to even, as Julia's
+/// `round(Int, x)`). Every mode traps on NaN, infinity and values outside the `I64` range.
+/// The emitted Rust spells the same logic out in `rust_emit::to_int_source`.
+#[derive(Clone, Copy)]
+pub enum IntRound {
+    Exact,
+    Floor,
+    Trunc,
+    Round,
+}
+
+impl IntRound {
+    pub fn apply(self, value: f64) -> i64 {
+        const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+        assert!(
+            value >= -LIMIT && value < LIMIT,
+            "Cadlo float to I64 conversion out of range: {value}"
+        );
+        let truncated = value as i64;
+        let floor = if (truncated as f64) > value {
+            truncated - 1
+        } else {
+            truncated
+        };
+        match self {
+            Self::Exact => {
+                assert!(
+                    truncated as f64 == value,
+                    "Cadlo float to I64 conversion is not exact: {value}"
+                );
+                truncated
+            }
+            Self::Trunc => truncated,
+            Self::Floor => floor,
+            Self::Round => {
+                let above = value - floor as f64;
+                if above > 0.5 || (above == 0.5 && floor % 2 != 0) {
+                    floor + 1
+                } else {
+                    floor
+                }
+            }
         }
     }
 }
@@ -2267,6 +2315,9 @@ impl Checker<'_> {
                 "named arguments require a record constructor or update",
             ));
         }
+        if let Some(converted) = self.float_to_int(name, arguments, target, initialized)? {
+            return Ok(converted);
+        }
         if target.is_none() {
             if let Some((ty, variant)) = name.text.rsplit_once('.') {
                 let ty = Name {
@@ -2779,6 +2830,62 @@ impl Checker<'_> {
                 "this operator is not defined for matrices",
             )),
         }
+    }
+
+    /// `I64(x)` (exact or trap) and `floor(I64, x)`, `trunc(I64, x)`, `round(I64, x)`.
+    fn float_to_int(
+        &mut self,
+        name: &Name,
+        arguments: &[(Option<Name>, syntax::Expr)],
+        target: Option<&Symbol>,
+        initialized: &BTreeSet<usize>,
+    ) -> Result<Option<(ExprKind, Type)>, Diagnostic> {
+        let (mode, value) = match (name.text.as_str(), arguments) {
+            ("I64", [(_, value)]) if matches!(target, Some(Symbol::Type(Type::I64))) => {
+                (IntRound::Exact, value)
+            }
+            ("floor" | "trunc" | "round", [(_, to), (_, value)])
+                if target.is_none()
+                    && matches!(&to.kind, syntax::ExprKind::Name(ty) if ty.text == "I64") =>
+            {
+                let mode = match name.text.as_str() {
+                    "floor" => IntRound::Floor,
+                    "trunc" => IntRound::Trunc,
+                    _ => IntRound::Round,
+                };
+                (mode, value)
+            }
+            ("round" | "trunc", [_]) if target.is_none() => {
+                return Err(Diagnostic::new(
+                    "E0206",
+                    name.span,
+                    format!("'{0}' makes an integer: write `{0}(I64, x)`", name.text),
+                ));
+            }
+            _ => return Ok(None),
+        };
+        let checked = self.expr(value, initialized)?;
+        let operand = match checked.ty {
+            Type::I64 => return Ok(Some((checked.kind, Type::I64))),
+            Type::F32 | Type::F64 => checked,
+            Type::Fixed(_) => Expr {
+                span: checked.span,
+                kind: ExprKind::FixedToF64(Box::new(checked)),
+                ty: Type::F64,
+            },
+            _ => {
+                return Err(Diagnostic::new(
+                    "E0222",
+                    value.span,
+                    format!(
+                        "'{}' to I64 takes a float or fixed-point value, found {}",
+                        name.text,
+                        self.program.type_name(&checked.ty)
+                    ),
+                ))
+            }
+        };
+        Ok(Some((ExprKind::ToInt(mode, Box::new(operand)), Type::I64)))
     }
 
     fn numeric_builtin(

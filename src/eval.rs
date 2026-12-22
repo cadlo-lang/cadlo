@@ -499,6 +499,14 @@ impl Program {
             ExprKind::ToF64(value) => {
                 Value::F64(self.evaluate_expr(value, locals).integer() as f64)
             }
+            ExprKind::ToInt(mode, value) => {
+                let number = match self.evaluate_expr(value, locals) {
+                    Value::F32(number) => f64::from(number),
+                    Value::F64(number) => number,
+                    _ => unreachable!("checked float to I64 conversion"),
+                };
+                Value::I64(mode.apply(number))
+            }
             ExprKind::ToF32(value) => match self.evaluate_expr(value, locals) {
                 Value::I64(number) => Value::F32(number as f32),
                 Value::F32(number) => Value::F32(number),
