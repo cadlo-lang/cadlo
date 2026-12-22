@@ -50,7 +50,7 @@ Allowed at any time. Returns the schema:
 ```
 
 - `block` is the name of the exported block that is being served, so a host can check that it got the one it asked for. It is `null` for a controller written as functions.
-- `period_ns` is the sample period declared with `export Block every <period>`, or `null`. A host must step the controller at this period; see `initialize`.
+- `period_ns` is the sample period declared with `export block controller: Block every <period>`, or `null`. A host must step the controller at this period; see `initialize`.
 - `inputs` and `outputs` list the block's ports in declaration order. `unit` is the unit written in the source as exponents of its unit names (`W/K` is `{"W": 1, "K": -1}`), or `null` when the port has none.
 - `parameters` are the block's `calibration` values: runtime-adjustable constants with a default.
 - `capabilities`: `parameters` and `reset` are always present. `clock` means the controller reads the `Time.Clock` argument, so ticks matter and must be correct.

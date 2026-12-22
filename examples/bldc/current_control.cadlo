@@ -419,7 +419,7 @@ fn drive_advance(previous: DriveState, sample: DriveInput, clock: Time.Clock) ->
     return (next, status)
 }
 
-block Drive {
+block def Drive {
     input hall_code: I64
     input start: Bool
     input reset: Bool
@@ -690,7 +690,7 @@ block Drive {
     }
 }
 
-export Drive every 100 us
+export block drive: Drive every 100 us
 
 fn wrap_angle(angle: F64) -> F64 {
     wrapped = angle
@@ -722,7 +722,7 @@ fn hall_from_angle(angle: F64) -> I64 {
 
 # Discrete free-shaft PMSM used by the drive block test. Parameters match
 # FixedSpeedMotor. Outputs follow the stored currents, angle, and speed.
-block FreeShaftPlant {
+block def FreeShaftPlant {
     input enabled: Bool
     input v_alpha: F64
     input v_beta: F64
@@ -771,11 +771,11 @@ block FreeShaftPlant {
 }
 
 test "drive starts a free shaft and holds 600 rpm" {
-    block drive = Drive()
-    block plant = FreeShaftPlant()
-    block start = Blocks.Constant(value = true)
-    block reset = Blocks.Constant(value = false)
-    block target = Blocks.Constant(value = 600.0)
+    block drive: Drive
+    block plant: FreeShaftPlant
+    block start: Blocks.Constant(value = true)
+    block reset: Blocks.Constant(value = false)
+    block target: Blocks.Constant(value = 600.0)
 
     connect plant.hall_code to drive.hall_code
     connect start.y to drive.start

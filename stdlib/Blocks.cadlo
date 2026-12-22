@@ -1,7 +1,7 @@
 module Blocks {
     public Constant, Step, Pulse, Ramp, Schedule, Gain, Sum, Difference, Product, Saturate, UnitDelay, DiscreteIntegrator, RateLimit, Switch, PI
 
-    block Constant<T> {
+    block def Constant<T> {
         param value: T
         output y: T
         step {
@@ -9,7 +9,7 @@ module Blocks {
         }
     }
 
-    block Step<T> {
+    block def Step<T> {
         param at: Duration
         param before: T
         param after: T
@@ -23,7 +23,7 @@ module Blocks {
         }
     }
 
-    block Pulse<T> {
+    block def Pulse<T> {
         param at: Duration
         param width: Duration
         param idle: T
@@ -40,7 +40,7 @@ module Blocks {
         }
     }
 
-    block Ramp<T: Real> {
+    block def Ramp<T: Real> {
         param start: Duration = 0 s
         param slope: T
         param initial: T = 0.0
@@ -55,7 +55,7 @@ module Blocks {
         }
     }
 
-    block Schedule<T> {
+    block def Schedule<T> {
         param before: T
         param t1: Duration
         param v1: T
@@ -78,7 +78,7 @@ module Blocks {
         }
     }
 
-    block Gain<T: Real> {
+    block def Gain<T: Real> {
         param k: T = 1.0
         input u: T
         output y: T
@@ -87,7 +87,7 @@ module Blocks {
         }
     }
 
-    block Sum<T: Real> {
+    block def Sum<T: Real> {
         input a: T
         input b: T
         output y: T
@@ -96,7 +96,7 @@ module Blocks {
         }
     }
 
-    block Difference<T: Real> {
+    block def Difference<T: Real> {
         input a: T
         input b: T
         output y: T
@@ -105,7 +105,7 @@ module Blocks {
         }
     }
 
-    block Product<T: Real> {
+    block def Product<T: Real> {
         input a: T
         input b: T
         output y: T
@@ -114,7 +114,7 @@ module Blocks {
         }
     }
 
-    block Saturate<T: Real> {
+    block def Saturate<T: Real> {
         param lower: T = 0.0
         param upper: T = 1.0
         input u: T
@@ -130,7 +130,7 @@ module Blocks {
         }
     }
 
-    block UnitDelay<T: Real> {
+    block def UnitDelay<T: Real> {
         param initial: T = 0.0
         input u: T
         output y: T
@@ -145,7 +145,7 @@ module Blocks {
         }
     }
 
-    block DiscreteIntegrator<T: Real> {
+    block def DiscreteIntegrator<T: Real> {
         param initial: T = 0.0
         input u: T
         output y: T
@@ -160,7 +160,7 @@ module Blocks {
         }
     }
 
-    block RateLimit<T: Real> {
+    block def RateLimit<T: Real> {
         param rise: T = 1.0
         param fall: T = 1.0
         input u: T
@@ -180,7 +180,7 @@ module Blocks {
         }
     }
 
-    block PI<T: Real> {
+    block def PI<T: Real> {
         param kp: T
         param ki: T
         param lower: T = 0.0
@@ -213,7 +213,7 @@ module Blocks {
         }
     }
 
-    block Switch<T: Real> {
+    block def Switch<T: Real> {
         input a: T
         input b: T
         input select: Bool

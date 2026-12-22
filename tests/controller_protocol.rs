@@ -9,7 +9,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const GAIN: &str = r#"block Regulator {
+const GAIN: &str = r#"block def Regulator {
     calibration gain: F64 = 2.0
     input u: F64 [K]
     input enable: Bool
@@ -21,10 +21,10 @@ const GAIN: &str = r#"block Regulator {
     }
 }
 
-export Regulator every 10 ms
+export block regulator: Regulator every 10 ms
 "#;
 
-const RECIPROCAL: &str = r#"block Reciprocal {
+const RECIPROCAL: &str = r#"block def Reciprocal {
     input u: F64
     output y: F64
     step {
@@ -32,10 +32,10 @@ const RECIPROCAL: &str = r#"block Reciprocal {
     }
 }
 
-export Reciprocal every 10 ms
+export block reciprocal: Reciprocal every 10 ms
 "#;
 
-const INVARIANT: &str = r#"block Clamp {
+const INVARIANT: &str = r#"block def Clamp {
     input u: F64
     output y: F64
     var integral: F64 = 0.0
@@ -46,10 +46,10 @@ const INVARIANT: &str = r#"block Clamp {
     }
 }
 
-export Clamp every 10 ms
+export block clamp: Clamp every 10 ms
 "#;
 
-const FIXED: &str = r#"block Quantized {
+const FIXED: &str = r#"block def Quantized {
     input u: Fixed<I16, 8>
     output y: Fixed<I16, 8>
     step {
@@ -57,7 +57,7 @@ const FIXED: &str = r#"block Quantized {
     }
 }
 
-export Quantized every 10 ms
+export block quantized: Quantized every 10 ms
 "#;
 
 const COMPOSITE: &str = r#"enum Mode {
@@ -70,7 +70,7 @@ struct Pair {
     b: I64
 }
 
-block Router {
+block def Router {
     input mode: Mode
     input pair: Pair
     input samples: Vec<F64, 3>
@@ -89,10 +89,10 @@ block Router {
     }
 }
 
-export Router every 10 ms
+export block router: Router every 10 ms
 "#;
 
-const TWO_BLOCKS: &str = r#"block Doubler {
+const TWO_BLOCKS: &str = r#"block def Doubler {
     input u: F64
     output y: F64
     step {
@@ -100,7 +100,7 @@ const TWO_BLOCKS: &str = r#"block Doubler {
     }
 }
 
-block Tripler {
+block def Tripler {
     input u: F64
     output y: F64
     step {
@@ -108,8 +108,8 @@ block Tripler {
     }
 }
 
-export Doubler every 10 ms
-export Tripler every 10 ms
+export block doubler: Doubler every 10 ms
+export block tripler: Tripler every 10 ms
 "#;
 
 const FUNCTIONS: &str = r#"period 1 s
@@ -121,7 +121,7 @@ export fn step(previous: I64, input: I64) -> (I64, I64) {
 }
 "#;
 
-const TWO_BLOCKS_WITH_A_TEST: &str = r#"block Doubler {
+const TWO_BLOCKS_WITH_A_TEST: &str = r#"block def Doubler {
     input u: F64
     output y: F64
     step {
@@ -129,7 +129,7 @@ const TWO_BLOCKS_WITH_A_TEST: &str = r#"block Doubler {
     }
 }
 
-block Tripler {
+block def Tripler {
     input u: F64
     output y: F64
     step {
@@ -137,8 +137,8 @@ block Tripler {
     }
 }
 
-export Doubler every 10 ms
-export Tripler every 10 ms
+export block doubler: Doubler every 10 ms
+export block tripler: Tripler every 10 ms
 
 test "arithmetic" {
     assert 1.0 + 1.0 == 2.0
@@ -232,7 +232,7 @@ fn describe_reports_the_schema_units_parameters_and_period() {
     assert_eq!(described["cadlo"], env!("CARGO_PKG_VERSION"));
     let controller = &described["controller"];
     assert_eq!(controller["period_ns"], 10_000_000);
-    assert_eq!(controller["block"], "Regulator");
+    assert_eq!(controller["block"], "regulator");
     assert_eq!(
         controller["inputs"],
         json!([
@@ -509,7 +509,7 @@ fn enums_records_and_vectors_cross_by_name_and_shape() {
 fn a_source_that_exports_several_blocks_needs_one_named() {
     let scratch = Scratch::new();
     let path = scratch.write("two.cadlo", TWO_BLOCKS);
-    for (block, factor) in [("Doubler", 2.0), ("Tripler", 3.0)] {
+    for (block, factor) in [("doubler", 2.0), ("tripler", 3.0)] {
         let mut host = Host::start_with(&path, &["--block", block]);
         let controller = host.ok("describe", json!({}))["controller"].clone();
         assert_eq!(controller["block"], block);
@@ -518,10 +518,10 @@ fn a_source_that_exports_several_blocks_needs_one_named() {
         host.close();
     }
     // The block option can come before or after the entry-point names.
-    let mut host = Host::start_with(&path, &["init", "step", "--block", "Tripler"]);
+    let mut host = Host::start_with(&path, &["init", "step", "--block", "tripler"]);
     assert_eq!(
         host.ok("describe", json!({}))["controller"]["block"],
-        "Tripler"
+        "tripler"
     );
     host.close();
 
@@ -569,10 +569,10 @@ fn a_block_can_be_served_from_a_source_that_also_holds_a_test() {
     // cadlo-lang/cadlo#47: a test in the source made `--block` fail.
     let scratch = Scratch::new();
     let path = scratch.write("two.cadlo", TWO_BLOCKS_WITH_A_TEST);
-    let mut host = Host::start_with(&path, &["--block", "Tripler"]);
+    let mut host = Host::start_with(&path, &["--block", "tripler"]);
     assert_eq!(
         host.ok("describe", json!({}))["controller"]["block"],
-        "Tripler"
+        "tripler"
     );
     host.ok("initialize", json!({}));
     assert_eq!(host.step(0, json!({ "u": 2.0 }))["y"], 6.0);
@@ -635,5 +635,31 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+const CONFIGURED: &str = r#"block def Gain<T: Real> {
+    param k: T
+    input u: T
+    output y: T
+    step { y = k * u }
+}
+
+export block fast: Gain<F64>(k = 2.0) every 10 ms
+export block slow: Gain<F64>(k = 0.5) every 20 ms
+"#;
+
+#[test]
+fn an_export_binds_type_arguments_and_parameters_and_is_named_by_its_usage() {
+    let scratch = Scratch::new();
+    let path = scratch.write("configured.cadlo", CONFIGURED);
+    for (block, factor, period) in [("fast", 2.0, 10_000_000), ("slow", 0.5, 20_000_000)] {
+        let mut host = Host::start_with(&path, &["--block", block]);
+        let controller = host.ok("describe", json!({}))["controller"].clone();
+        assert_eq!(controller["block"], block);
+        assert_eq!(controller["period_ns"], period);
+        host.ok("initialize", json!({}));
+        assert_eq!(host.step(0, json!({ "u": 1.0 }))["y"], factor);
+        host.close();
     }
 }

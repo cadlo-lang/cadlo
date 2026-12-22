@@ -330,6 +330,9 @@ fn inject_block_test(project: &mut Project, test: &Test, period: i64) -> Result<
     project.sources[0].ast.root.blocks.push(block);
     project.sources[0].ast.root.exports.push(ExportBlock {
         name: ident(&name, test.span),
+        ty: ident(&name, test.span),
+        type_args: Vec::new(),
+        arguments: Vec::new(),
         period: Expr {
             kind: ExprKind::Duration(period),
             span: test.span,

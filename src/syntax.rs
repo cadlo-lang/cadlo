@@ -120,9 +120,17 @@ pub struct Period {
     pub value: Expr,
 }
 
+/// A block definition name, its type arguments and its parameter bindings.
+type UsageTail = (Name, Vec<TypeRef>, Vec<(Option<Name>, Expr)>);
+
 #[derive(Clone, Debug)]
 pub struct ExportBlock {
+    /// The usage name, such as `controller` in `export block controller: Controller every 1 ms`.
     pub name: Name,
+    /// The block definition, its type arguments and its parameter bindings.
+    pub ty: Name,
+    pub type_args: Vec<TypeRef>,
+    pub arguments: Vec<(Option<Name>, Expr)>,
     pub period: Expr,
     pub span: Span,
 }
@@ -987,13 +995,26 @@ impl<'a> Parser<'a> {
 
     fn export_block(&mut self) -> Parsed<ExportBlock> {
         let start = self.take().span;
+        if !self.at(Kind::Block) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "an export is a block usage: write `export block name: Definition every 1 ms`",
+            ));
+        }
+        self.take();
         let name = self.name()?;
+        self.expect(
+            Kind::Colon,
+            "':' and the block definition after the usage name",
+        )?;
+        let (ty, type_args, arguments) = self.usage_tail()?;
         let every = self.name()?;
         if every.text != "every" {
             return Err(Diagnostic::new(
                 "E0002",
                 every.span,
-                "expected `every` and a duration, such as `export HotendController every 50 ms`",
+                "expected `every` and a duration, such as `export block hotend: HotendController every 50 ms`",
             ));
         }
         let period = self.expr(0)?;
@@ -1004,12 +1025,41 @@ impl<'a> Parser<'a> {
                 end: period.span.end,
             },
             name,
+            ty,
+            type_args,
+            arguments,
             period,
         })
     }
 
+    /// The part of a block usage after the colon: `Definition<Types>(parameters)`. The
+    /// parentheses are optional when there is nothing to bind.
+    fn usage_tail(&mut self) -> Parsed<UsageTail> {
+        let ty = self.qualified_name()?;
+        let type_args = self.type_args()?;
+        let arguments = if self.eat(Kind::Open) {
+            self.list(Kind::Close, "')'", Self::argument)?
+        } else {
+            Vec::new()
+        };
+        Ok((ty, type_args, arguments))
+    }
+
     fn block_decl(&mut self) -> Parsed<Block> {
         let start = self.take().span;
+        if !self.at_name("def")
+            || !matches!(
+                self.tokens.get(self.cursor + 1).map(|token| token.kind),
+                Some(Kind::Name(_))
+            )
+        {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "a block definition is `block def Name { ... }`; a usage is `block name: Definition`, and a module exports one with `export block name: Definition every 1 ms`",
+            ));
+        }
+        self.take();
         let name = self.name()?;
         let type_params = self.type_params()?;
         self.expect(Kind::LeftBrace, "'{' after the block name")?;
@@ -1317,16 +1367,23 @@ impl<'a> Parser<'a> {
     fn instance(&mut self) -> Parsed<Instance> {
         let start = self.take().span;
         let name = self.name()?;
-        self.expect(Kind::Assign, "'=' after the instance name")?;
-        let ty = self.qualified_name()?;
-        let type_args = self.type_args()?;
-        self.expect(Kind::Open, "'(' after the block type")?;
-        let arguments = self.list(Kind::Close, "')'", Self::argument)?;
+        if self.at(Kind::Assign) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "a block usage is `block name: Definition<Types>(parameters)`, with a colon",
+            ));
+        }
+        self.expect(
+            Kind::Colon,
+            "':' and the block definition after the usage name",
+        )?;
+        let (ty, type_args, arguments) = self.usage_tail()?;
         if self.at_name("every") {
             return Err(Diagnostic::new(
                 "E0002",
                 self.token().span,
-                "instances at other rates come with multi-rate entry points",
+                "usages at other rates come with multi-rate entry points",
             ));
         }
         self.line_end()?;

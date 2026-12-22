@@ -83,7 +83,7 @@ impl ControllerHost {
         }
         if uses_clock && program.period().is_none() {
             return Err(
-                "the controller uses the clock but declares no period, such as `export Block every 100 us`"
+                "the controller uses the clock but declares no period, such as `export block controller: Block every 100 us`"
                     .into(),
             );
         }
