@@ -58,7 +58,7 @@ Run42 runs a Cadlo controller from source, with no compiler installed, against i
 
 Controllers are composed from blocks with typed ports, declared time, states and numeric types, and the compiler checks what it can before the firmware runs. Delivered: the braces syntax with `cadlo fmt --migrate` for 0.1 sources, a declared sample period and optional clock, blocks with `connect` and `export ... every`, named states with transitions and static checks, generic numeric type parameters with type maps, fixed-point types with saturating arithmetic and `cadlo compare` against an `F64` run, calibration values kept out of generated step code, port ranges with interval analysis for overflow and fraction bits, test declarations and assertions over a run, entry points and closed-loop benches in source, and block and state diagrams in the editor. The design is in [language](language.md#blocks).
 
-Cadlo 0.2 packages these changes together with native ELK layout for composite block diagrams and an installable VS Code extension. See the [0.2 release notes](releases/0.2.0.md). Cadlo 0.3 adds the controller protocol and `cadlo host` for Run42 and other hosts. See the [0.3 release notes](releases/0.3.0.md) and the [0.3.1 notes](releases/0.3.1.md).
+Cadlo 0.2 packages these changes together with native ELK layout for composite block diagrams and an installable VS Code extension. See the [0.2 release notes](releases/0.2.0.md). Cadlo 0.3 adds the controller protocol and `cadlo host` for Run42 and other hosts. See the [0.3 release notes](releases/0.3.0.md) the [0.3.1 notes](releases/0.3.1.md) and the [0.3.2 notes](releases/0.3.2.md).
 
 ### Later conditions for embedded adoption
 
