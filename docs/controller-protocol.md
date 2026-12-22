@@ -35,7 +35,7 @@ Allowed at any time. Returns the schema:
 ```json
 {
   "protocol": "cadlo.controller/1",
-  "cadlo": "0.4.0",
+  "cadlo": "0.4.1",
   "controller": {
     "block": "controller",
     "init": "init",
