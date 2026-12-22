@@ -11,12 +11,15 @@ module ThermalController {
     public Controller, State, Input, init, step
 
     block Controller {
-        input temperature_c: F64
-        input setpoint_c: F64
-        output heater: F64
+        types {
+            Signal = F64
+        }
+        input temperature_c: Signal
+        input setpoint_c: Signal
+        output heater: Signal
 
-        block error = Blocks.Difference()
-        block pi = Blocks.PI(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
+        block error = Blocks.Difference<Signal>()
+        block pi = Blocks.PI<Signal>(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
 
         connect setpoint_c -> error.a
         connect temperature_c -> error.b
@@ -32,7 +35,7 @@ Cadlo covers the algorithm and logic layer of firmware, starting with mechatroni
 
 ## Status
 
-Cadlo 0.1 is an early release. It runs on Linux x64 and Windows x64 and includes:
+Cadlo 0.2 is an early release. It runs on Linux x64 and Windows x64 and includes:
 
 - A type checker for the [controller subset](docs/controller-subset.md): fixed-size data, no allocation, no unbounded loops, and one periodic `init`/`step` contract.
 - Blocks with typed ports, `connect`, named states, a declared sample period, generic numeric types, fixed point, calibration and port ranges.
@@ -40,13 +43,13 @@ Cadlo 0.1 is an early release. It runs on Linux x64 and Windows x64 and includes
 - `cadlo test` for tests written in Cadlo, run in the interpreter or as generated Rust, with identical verdicts.
 - `std.Control` and `std.Blocks`, with saturation, PI, filters, rate limiting, and the standard stimulus and arithmetic blocks.
 - Closed-loop examples against discrete-time thermal, DC-motor and BLDC plants written in Cadlo.
-- Syntax highlighting and block diagrams for VS Code in [`editors/vscode`](editors/vscode).
+- Syntax highlighting and interactive block and state diagrams for VS Code in [`editors/vscode`](editors/vscode), with native ELK layout for composite blocks.
 
 A C backend, embedded-compatible maths and code generation into real firmware are next. See the [roadmap](docs/roadmap.md). The language and its standard library can still change between 0.x releases.
 
 ## Install
 
-Download the archive for your platform from the [releases page](https://github.com/cadlo-lang/cadlo/releases) and check it against its `.sha256` file. Each archive contains the `cadlo` executable, the closed-loop examples and the getting-started guide. Running generated Rust (`cadlo test --native`, `cadlo build`) also needs [Rust and Cargo](https://rustup.rs).
+Download the archive for your platform from the [releases page](https://github.com/cadlo-lang/cadlo/releases) and check it against its `.sha256` file. Each archive contains the `cadlo` executable, examples and the getting-started guide. The same release provides a VS Code extension (`.vsix`). Running generated Rust (`cadlo test --native`, `cadlo build`) also needs [Rust and Cargo](https://rustup.rs).
 
 The [getting-started guide](docs/getting-started.md) takes about 15 minutes: write a PI controller, test it against a thermal plant and generate Rust.
 
@@ -77,14 +80,14 @@ The [thermal example](examples/thermal/README.md) also compares Cadlo against a 
 
 ## Where Cadlo fits
 
-Cadlo is useful on its own: unit tests and closed-loop tests against plants written in Cadlo. For physical plant models, firmware running on emulated microcontrollers, and verification against SysML v2 requirements, use [Run42](https://www.elan8.com/products/run42), which runs Cadlo controllers. See the [scope](docs/roadmap.md#scope-developer-tests-in-cadlo-system-verification-in-run42).
+Cadlo is useful on its own: unit tests and closed-loop tests against plants written in Cadlo. Integration with [Run42](https://www.elan8.com/products/run42) is planned for verification against Modelica plant models, SysML v2 requirements and firmware running on emulated microcontrollers. See the [scope](docs/roadmap.md#scope-developer-tests-in-cadlo-system-verification-in-run42).
 
 ## Design documents
 
-These documents describe the language and its direction. Most of them go beyond what 0.1 implements.
+These documents describe the language in 0.2 and its future direction.
 
 - [Language design](docs/language.md): blocks, composition, states, time, numeric types, contracts and testing.
-- [Controller subset v1](docs/controller-subset.md): the periodic controller contract that 0.1 checks.
+- [Controller subset v1](docs/controller-subset.md): the periodic controller contract that Cadlo checks.
 - [Standard library](docs/standard-library.md) and [packages](docs/packages.md).
 - [Compiler and execution](docs/compiler.md) and [startup and library reuse](docs/startup.md).
 - [Editor tooling](docs/editor-tooling.md), [plotting](docs/plotting.md) and [tracing](docs/tracing.md).

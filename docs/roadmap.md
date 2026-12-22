@@ -6,7 +6,7 @@ Cadlo is an open-source language for the application logic of embedded systems. 
 
 Cadlo covers the algorithm and logic layer of firmware: control loops, filters, estimators and the mode logic that ships with them. Drivers, interrupts, register access and task scheduling stay in the surrounding firmware, which calls the generated `init` and `step` functions at its own rate. Development starts with mechatronic control (PI and PID, field-oriented motor control, temperature control) and widens to signal processing, state estimation and sensor fusion.
 
-Cadlo is useful on its own. Combined with [Run42](https://www.elan8.com/products/run42), the same controller is verified against physical plant models and SysML v2 requirements, and its firmware runs on emulated microcontrollers.
+Cadlo is useful on its own. The planned integration with [Run42](https://www.elan8.com/products/run42) will verify the same controller against physical plant models and SysML v2 requirements, and run its firmware on emulated microcontrollers.
 
 ## Scope: developer tests in Cadlo, system verification in Run42
 
@@ -57,6 +57,8 @@ Run42 runs a Cadlo controller from source, with no compiler installed, against i
 ### 5 · Blocks
 
 Controllers are composed from blocks with typed ports, declared time, states and numeric types, and the compiler checks what it can before the firmware runs. Delivered: the braces syntax with `cadlo fmt --migrate` for 0.1 sources, a declared sample period and optional clock, blocks with `connect` and `export ... every`, named states with transitions and static checks, generic numeric type parameters with type maps, fixed-point types with saturating arithmetic and `cadlo compare` against an `F64` run, calibration values kept out of generated step code, port ranges with interval analysis for overflow and fraction bits, test declarations and assertions over a run, entry points and closed-loop benches in source, and block and state diagrams in the editor. The design is in [language](language.md#blocks).
+
+Cadlo 0.2 packages these changes together with native ELK layout for composite block diagrams and an installable VS Code extension. See the [0.2 release notes](releases/0.2.0.md).
 
 ### Later conditions for embedded adoption
 
