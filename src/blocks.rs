@@ -151,6 +151,7 @@ fn port_signature(item: &Checked) -> crate::ir::PortSignature {
             .collect()
     };
     crate::ir::PortSignature {
+        block: item.def.block.name.text.clone(),
         inputs: ports(&item.inputs),
         outputs: ports(&item.outputs),
         calibrations: ports(&item.calibrations),

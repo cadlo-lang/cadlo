@@ -48,6 +48,8 @@ pub struct PortUnit {
 /// The inputs, outputs and calibration values of the exported block.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PortSignature {
+    /// The exported block's name as written in the source.
+    pub block: String,
     pub inputs: Vec<PortUnit>,
     pub outputs: Vec<PortUnit>,
     pub calibrations: Vec<PortUnit>,
