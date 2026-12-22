@@ -234,6 +234,66 @@ fn while_is_refused_with_the_loop_to_write_instead() {
     success(cadlo().args(["test", &path]));
 }
 
+/// `to`, `after`, `run`, `always`, `never` and `eventually` mean something in one place each (a
+/// connection, a time, a run, an assertion form) and are ordinary names everywhere else.
+const CONTEXTUAL_WORDS: &str = r#"import std.Blocks
+
+struct Span {
+    from: F64
+    to: F64
+}
+
+fn width(span: Span) -> F64 {
+    return span.to - span.from
+}
+
+block Plain {
+    input to: F64
+    output y: F64
+    step {
+        y = to
+    }
+}
+
+test "words that are keywords only in one place are names elsewhere" {
+    to = 1.0
+    after = 2.0
+    run = 3.0
+    always = 4.0
+    never = 5.0
+    eventually = 6.0
+    assert to + after + run + always + never + eventually == 21.0
+    assert always == 4.0
+    assert never == 5.0
+    assert after == 2.0
+    assert eventually == 6.0
+    span = Span(from = 1.0, to = 4.0)
+    assert width(span) == 3.0
+}
+
+test "the keyword forms still work" {
+    block source = Blocks.Constant(value = 0.0)
+    block sink = Plain()
+    connect source.y to sink.to
+    run every 10 ms for 50 ms
+    assert always: sink.y == 0.0
+    assert never: sink.y > 0.0
+    assert eventually by 50 ms: sink.y == 0.0
+    assert after 20 ms always: sink.y == 0.0
+}
+"#;
+
+#[test]
+fn a_word_that_is_a_keyword_in_one_place_is_a_name_elsewhere() {
+    let scratch = Scratch::new();
+    let path = scratch.write("words.cadlo", CONTEXTUAL_WORDS);
+    let interpreted = success(cadlo().args(["test", &path]));
+    let native = success(cadlo().args(["test", &path, "--native", "--offline"]));
+    assert_eq!(native.stdout, interpreted.stdout);
+    let report = String::from_utf8_lossy(&interpreted.stdout);
+    assert_eq!(report.matches("PASS").count(), 2, "{report}");
+}
+
 #[test]
 fn function_and_block_tests_run_in_both_backends() {
     let scratch = Scratch::new();

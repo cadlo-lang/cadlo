@@ -407,7 +407,6 @@ pub(crate) enum Kind<'a> {
     Export,
     Block,
     Connect,
-    To,
     Test,
     Assert,
     Fn,
@@ -487,7 +486,6 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     "export" => Kind::Export,
                     "block" => Kind::Block,
                     "connect" => Kind::Connect,
-                    "to" => Kind::To,
                     "test" => Kind::Test,
                     "assert" => Kind::Assert,
                     "fn" => Kind::Fn,
@@ -1102,7 +1100,7 @@ impl<'a> Parser<'a> {
         if self.at(Kind::Connect) {
             return self.connect().map(TestItem::Connect);
         }
-        if self.at_name("run") {
+        if self.at_name("run") && !self.assignment_follows() {
             return self.run_item();
         }
         if self.at(Kind::Assert) {
@@ -1140,15 +1138,15 @@ impl<'a> Parser<'a> {
 
     fn assertion(&mut self) -> Parsed<Assertion> {
         let start = self.take().span;
-        let form = if self.at_name("always") {
+        let form = if self.at_name("always") && self.next_is(Kind::Colon) {
             self.take();
             self.expect(Kind::Colon, "':' after `always`")?;
             AssertForm::Always
-        } else if self.at_name("never") {
+        } else if self.at_name("never") && self.next_is(Kind::Colon) {
             self.take();
             self.expect(Kind::Colon, "':' after `never`")?;
             AssertForm::Never
-        } else if self.at_name("eventually") {
+        } else if self.at_name("eventually") && self.starts_a_form() {
             self.take();
             let by = self.name()?;
             if by.text != "by" {
@@ -1161,7 +1159,7 @@ impl<'a> Parser<'a> {
             let time = self.expr(0)?;
             self.expect(Kind::Colon, "':' after the `eventually` time")?;
             AssertForm::Eventually { by: time }
-        } else if self.at_name("after") {
+        } else if self.at_name("after") && self.starts_a_form() {
             self.take();
             let time = self.expr(0)?;
             let always = self.name()?;
@@ -1216,6 +1214,28 @@ impl<'a> Parser<'a> {
 
     fn at_name(&self, text: &str) -> bool {
         matches!(self.token().kind, Kind::Name(name) if name == text)
+    }
+
+    /// Whether the token after the current one is `kind`.
+    fn next_is(&self, kind: Kind) -> bool {
+        self.tokens.get(self.cursor + 1).is_some_and(|token| {
+            std::mem::discriminant(&token.kind) == std::mem::discriminant(&kind)
+        })
+    }
+
+    /// Whether the current name is being assigned to, so it is a local and not a keyword.
+    fn assignment_follows(&self) -> bool {
+        self.next_is(Kind::Assign) || self.next_is(Kind::Comma)
+    }
+
+    /// Whether what follows a contextual word starts an expression (a time or a name), as in
+    /// `eventually by 60 s` or `after 3 s always`; otherwise the word is an ordinary name, as in
+    /// `assert after == 2.0`.
+    fn starts_a_form(&self) -> bool {
+        matches!(
+            self.tokens.get(self.cursor + 1).map(|token| token.kind),
+            Some(Kind::Number(_) | Kind::Name(_) | Kind::Open)
+        )
     }
 
     fn named_body(&mut self, keyword: &str) -> Parsed<Vec<Stmt>> {
@@ -1374,7 +1394,11 @@ impl<'a> Parser<'a> {
                 "a connection is `connect <source> to <destination>`",
             ));
         }
-        self.expect(Kind::To, "'to' between connected ports")?;
+        // `to` is a word only here; it stays an ordinary name everywhere else.
+        if !self.at_name("to") {
+            return Err(self.expected("'to' between connected ports"));
+        }
+        self.take();
         let destination = self.qualified_name()?;
         self.line_end()?;
         Ok(Connect {
