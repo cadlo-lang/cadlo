@@ -668,6 +668,7 @@ pub fn parse(source: &str, offset: usize) -> Result<File, Vec<Diagnostic>> {
         tokens,
         cursor: 0,
         depth: 0,
+        matrix_entries: false,
         diagnostics,
     }
     .file()
@@ -680,6 +681,8 @@ struct Parser<'a> {
     tokens: Vec<Token<'a>>,
     cursor: usize,
     depth: usize,
+    /// Inside `[ ... ]` outside any parentheses: `a -b` is two entries, `a - b` a subtraction.
+    matrix_entries: bool,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -1785,7 +1788,7 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         self.lines();
         while !self.eat(close) {
-            items.push(item(self)?);
+            items.push(self.with_matrix_entries(false, |parser| item(parser))?);
             self.lines();
             if self.eat(close) {
                 break;
@@ -1999,6 +2002,32 @@ impl<'a> Parser<'a> {
         Some(unit)
     }
 
+    /// Parses `parse` with the bracket-literal entry rule switched on or off.
+    fn with_matrix_entries<T>(
+        &mut self,
+        on: bool,
+        parse: impl FnOnce(&mut Self) -> Parsed<T>,
+    ) -> Parsed<T> {
+        let saved = std::mem::replace(&mut self.matrix_entries, on);
+        let result = parse(self);
+        self.matrix_entries = saved;
+        result
+    }
+
+    /// Whether the `+` or `-` at the cursor starts a new entry of a bracket literal: a space
+    /// before it and none after, as in MATLAB and Julia.
+    fn starts_next_entry(&self) -> bool {
+        if !self.matrix_entries || self.cursor == 0 {
+            return false;
+        }
+        let operator = self.tokens[self.cursor].span;
+        let before = self.tokens[self.cursor - 1].span.end < operator.start;
+        let after = self.tokens.get(self.cursor + 1).is_some_and(|next| {
+            next.span.start == operator.end && !matches!(next.kind, Kind::Newline)
+        });
+        before && after
+    }
+
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
         if self.depth == 128 {
             return Err(Diagnostic::new(
@@ -2072,7 +2101,7 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                 }
-                let index = self.expr(0)?;
+                let index = self.with_matrix_entries(false, |parser| parser.expr(0))?;
                 let close = self.expect(Kind::RightBracket, "']' after the index")?;
                 let span = Span {
                     start: left.span.start,
@@ -2137,6 +2166,9 @@ impl<'a> Parser<'a> {
                 Kind::Name("and") => Binary::And,
                 _ => break,
             };
+            if matches!(op, Binary::Add | Binary::Sub) && self.starts_next_entry() {
+                break;
+            }
             let precedence = match op {
                 Binary::Or => 1,
                 Binary::And => 2,
@@ -2374,7 +2406,7 @@ impl<'a> Parser<'a> {
                 if self.eat(Kind::Close) {
                     ExprKind::Tuple(Vec::new())
                 } else {
-                    let first = self.expr(0)?;
+                    let first = self.with_matrix_entries(false, |parser| parser.expr(0))?;
                     self.lines();
                     if let Ok(close) = self.expect(Kind::Close, "')'") {
                         return Ok(Expr {
@@ -2406,65 +2438,50 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// `[a, b, c]` is a vector. A matrix separates rows with `;` or a line break and entries
+    /// with commas or spaces: `[1.0 -0.1; 0.0 1.0]`, `[1.0, -0.1; 0.0, 1.0]`. A line break right
+    /// after a comma continues the row. `+` or `-` with a space before and none after starts a
+    /// new entry, so `[a -b]` has two entries and `[a - b]` one.
     fn bracket_literal(&mut self) -> Parsed<ExprKind> {
         self.lines();
         if self.eat(Kind::RightBracket) {
             return Ok(ExprKind::Vector(Vec::new()));
         }
-        let first = self.expr(0)?;
-        if self.vector_literal_continues() {
-            let mut items = vec![first];
-            if self.eat(Kind::Comma) {
-                self.lines();
-                items.extend(self.list(Kind::RightBracket, "']'", |parser| parser.expr(0))?);
-            } else {
-                self.lines();
-                self.expect(Kind::RightBracket, "']'")?;
-            }
-            return Ok(ExprKind::Vector(items));
-        }
-        self.matrix_literal(first)
+        self.with_matrix_entries(true, Self::bracket_entries)
     }
 
-    fn vector_literal_continues(&mut self) -> bool {
-        if self.at(Kind::Comma) || self.at(Kind::RightBracket) {
-            return true;
-        }
-        if !self.at(Kind::Newline) {
-            return false;
-        }
-        let saved = self.cursor;
-        self.lines();
-        let vector = self.at(Kind::Comma) || self.at(Kind::RightBracket);
-        self.cursor = saved;
-        vector
-    }
-
-    fn matrix_literal(&mut self, first: Expr) -> Parsed<ExprKind> {
-        let mut rows = vec![vec![first]];
+    fn bracket_entries(&mut self) -> Parsed<ExprKind> {
+        let mut rows = vec![vec![self.expr(0)?]];
+        let mut commas = false;
         loop {
             let broke_row = self.skip_matrix_newlines();
             if self.eat(Kind::RightBracket) {
-                return Ok(ExprKind::Matrix(rows));
+                break;
             }
             if self.eat(Kind::Semicolon) {
                 self.skip_matrix_newlines();
                 if self.eat(Kind::RightBracket) {
-                    return Ok(ExprKind::Matrix(rows));
+                    break;
                 }
-                rows.push(Vec::new());
+                rows.push(vec![self.expr(0)?]);
                 continue;
             }
-            if broke_row && !rows.last().unwrap().is_empty() {
-                rows.push(Vec::new());
-            } else if !broke_row {
-                self.eat(Kind::Comma);
+            if self.eat(Kind::Comma) {
+                commas = true;
                 self.skip_matrix_newlines();
+                if self.eat(Kind::RightBracket) {
+                    break;
+                }
+            } else if broke_row {
+                rows.push(Vec::new());
             }
-            if self.at(Kind::RightBracket) || self.at(Kind::Semicolon) {
-                return Err(self.expected("a matrix entry"));
-            }
-            rows.last_mut().unwrap().push(self.expr(0)?);
+            let entry = self.expr(0)?;
+            rows.last_mut().unwrap().push(entry);
+        }
+        if rows.len() == 1 && (commas || rows[0].len() == 1) {
+            Ok(ExprKind::Vector(rows.pop().unwrap()))
+        } else {
+            Ok(ExprKind::Matrix(rows))
         }
     }
 
