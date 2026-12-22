@@ -51,8 +51,8 @@ end
 
 const MIGRATED: &str = r#"import std.Math
 
-# Header comment mentioning end and function.
-struct Sample {   # trailing comment
+// Header comment mentioning end and function.
+struct Sample {   // trailing comment
     tick: I64
     values: Vec<Vec<F64, 2>, 3>
 }
@@ -67,7 +67,7 @@ module Hall {
 
     const OFFSET = 2
 
-    export fn step(sample: Sample, mode: Mode) -> I64 {   # entry
+    export fn step(sample: Sample, mode: Mode) -> I64 {   // entry
         total = 0
         for i in 1:3 {
             match mode {
@@ -76,7 +76,7 @@ module Hall {
                 }
                 Mode.On(count, names) => {
                     if count > 1 &&
-                       total < 10 {   # continued
+                       total < 10 {   // continued
                         total = total + count
                     } else if count == 1 {
                         total = 0
@@ -379,4 +379,37 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+#[test]
+fn current_sources_get_to_and_double_slash_comments_and_leave_strings_alone() {
+    let old = "# note\nfn one() -> I64 {   # wire\n    return 1\n}\ntest \"a # b\" {\n    assert one() == 1\n}\n";
+    let migrated = cadlo::migrate_source("current.cadlo", old);
+    let text = migrated.unwrap().expect("rewritten");
+    assert!(text.contains("// note"), "{text}");
+    assert!(text.contains("-> I64 {   // wire"), "{text}");
+    assert!(text.contains("\"a # b\""), "{text}");
+    assert_eq!(cadlo::migrate_source("current.cadlo", &text), Ok(None));
+}
+
+#[test]
+fn double_slash_comments_are_accepted_by_the_parser() {
+    let scratch = Scratch::new();
+    let path = scratch.write(
+        "slash.cadlo",
+        "// header\nexport fn one() -> I64 {   // trailing\n    return 1\n}\n",
+    );
+    success(cadlo().arg("check").arg(&path));
+}
+
+#[test]
+fn connect_arrows_become_to() {
+    let source = std::fs::read_to_string("examples/closed-loop/ThermalController.cadlo").unwrap();
+    let old = source.replace(" to ", " -> ");
+    assert_ne!(old, source);
+    let migrated = cadlo::migrate_source("old.cadlo", &old).unwrap().unwrap();
+    assert!(
+        migrated.contains("connect setpoint_c to error.a"),
+        "{migrated}"
+    );
 }

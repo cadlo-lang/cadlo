@@ -32,6 +32,7 @@ The numerical notation follows Julia and MATLAB, because that is where the famil
 | Construct | Spelling |
 | --- | --- |
 | Function | `fn step(x: F64) -> F64 { ... }` |
+| Comment | `// to the end of the line`. `#` comments are still read; `cadlo fmt --migrate` rewrites them to `//`, and `connect a -> b` to `connect a to b`. |
 | Type annotation | `x: F64` |
 | Type parameters | `Vec<F64, 3>`, `PI<T: Real>` |
 | Condition | `if a { ... } else if b { ... } else { ... }` |

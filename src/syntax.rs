@@ -460,7 +460,12 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
         let kind = match ch {
             '\n' => Kind::Newline,
             ch if ch.is_whitespace() => continue,
+            // `//` is the comment; `#` is still read, and `cadlo fmt --migrate` rewrites it.
             '#' => {
+                cursor += source[cursor..].find('\n').unwrap_or(source.len() - cursor);
+                continue;
+            }
+            '/' if source[cursor..].starts_with('/') => {
                 cursor += source[cursor..].find('\n').unwrap_or(source.len() - cursor);
                 continue;
             }
