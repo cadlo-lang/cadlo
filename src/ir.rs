@@ -1,5 +1,6 @@
 use crate::project::Project;
 use crate::syntax::{self, Binary, Diagnostic, Name, Span, Unary};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -564,7 +565,7 @@ fn inject_period<'a>(
         .insert(
             "PERIOD",
             Member {
-                symbol: Symbol::Constant(&period.value),
+                symbol: Symbol::Constant(Cow::Borrowed(&period.value)),
                 public,
             },
         )
@@ -662,7 +663,8 @@ impl Namespace<'_> {
 
 enum Symbol<'a> {
     Type(Type),
-    Constant(&'a syntax::Expr),
+    /// A constant, evaluated to a literal where it is declared.
+    Constant(Cow<'a, syntax::Expr>),
     Function(usize),
     Module(Namespace<'a>),
 }
@@ -726,6 +728,218 @@ fn module_namespace<'a>(scopes: &Scopes<'a>, file: usize, module: &str) -> Optio
     match &scopes[&Namespace::root(file)].get(module)?.symbol {
         Symbol::Module(namespace) => Some(*namespace),
         _ => None,
+    }
+}
+
+/// Evaluate every `const` to a literal, in the namespace that declares it. A constant is a
+/// constant expression: literals, other constants (`Math.PI` too), `+ - * /`, negation and
+/// parentheses. Folding at the declaration keeps a constant's meaning independent of where it is
+/// used: a local variable at the use site cannot capture a name inside it.
+fn fold_constants<'a>(scopes: &mut Scopes<'a>) -> Result<(), Diagnostic> {
+    let names: Vec<(Namespace<'a>, &'a str)> = scopes
+        .iter()
+        .flat_map(|(namespace, scope)| {
+            scope
+                .iter()
+                .filter(|(_, member)| matches!(member.symbol, Symbol::Constant(_)))
+                .map(move |(name, _)| (*namespace, *name))
+        })
+        .collect();
+    let mut folded = Vec::with_capacity(names.len());
+    for &(namespace, name) in &names {
+        let value = fold_constant(scopes, namespace, name, &mut Vec::new())?;
+        folded.push((namespace, name, value));
+    }
+    for (namespace, name, value) in folded {
+        if let Some(member) = scopes
+            .get_mut(&namespace)
+            .and_then(|scope| scope.get_mut(name))
+        {
+            member.symbol = Symbol::Constant(Cow::Owned(value));
+        }
+    }
+    Ok(())
+}
+
+type Visiting = Vec<(usize, Option<String>, String)>;
+
+fn fold_constant(
+    scopes: &Scopes<'_>,
+    namespace: Namespace<'_>,
+    name: &str,
+    visiting: &mut Visiting,
+) -> Result<syntax::Expr, Diagnostic> {
+    let Some(Member {
+        symbol: Symbol::Constant(expr),
+        ..
+    }) = scopes[&namespace].get(name)
+    else {
+        unreachable!("a folded name is a constant");
+    };
+    let key = (
+        namespace.file,
+        namespace.module.map(str::to_owned),
+        name.to_owned(),
+    );
+    if visiting.contains(&key) {
+        return Err(Diagnostic::new(
+            "E0211",
+            expr.span,
+            format!("the constant '{name}' is defined in terms of itself"),
+        ));
+    }
+    visiting.push(key);
+    let result = fold_expr(scopes, namespace, expr, visiting);
+    visiting.pop();
+    result
+}
+
+fn not_constant(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        "E0211",
+        span,
+        "a const is a constant expression: numbers, other constants (`Math.PI` too), `+ - * /`, negation and parentheses",
+    )
+}
+
+fn fold_expr(
+    scopes: &Scopes<'_>,
+    namespace: Namespace<'_>,
+    expr: &syntax::Expr,
+    visiting: &mut Visiting,
+) -> Result<syntax::Expr, Diagnostic> {
+    use syntax::ExprKind as K;
+    let span = expr.span;
+    let kind = match &expr.kind {
+        K::Bool(_) | K::I64(_) | K::F32(_) | K::F64(_) | K::String(_) | K::Duration(_) => {
+            expr.kind.clone()
+        }
+        K::Unit(inner, unit) => K::Unit(
+            Box::new(fold_expr(scopes, namespace, inner, visiting)?),
+            unit.clone(),
+        ),
+        K::Unary(Unary::Neg, inner) => {
+            negate(fold_expr(scopes, namespace, inner, visiting)?, span)?
+        }
+        K::Binary(op @ (Binary::Add | Binary::Sub | Binary::Mul | Binary::Div), left, right) => {
+            arithmetic(
+                *op,
+                fold_expr(scopes, namespace, left, visiting)?,
+                fold_expr(scopes, namespace, right, visiting)?,
+                span,
+            )?
+        }
+        K::Name(name) => return folded_name(scopes, namespace, &name.text, span, visiting),
+        K::Field(base, member) => match &base.kind {
+            K::Name(head) => {
+                let text = format!("{}.{}", head.text, member.text);
+                return folded_name(scopes, namespace, &text, span, visiting);
+            }
+            _ => return Err(not_constant(span)),
+        },
+        _ => return Err(not_constant(span)),
+    };
+    Ok(syntax::Expr { kind, span })
+}
+
+/// The folded value of the constant `text` names, found from `namespace` as a use site finds it.
+fn folded_name(
+    scopes: &Scopes<'_>,
+    namespace: Namespace<'_>,
+    text: &str,
+    span: Span,
+    visiting: &mut Visiting,
+) -> Result<syntax::Expr, Diagnostic> {
+    let unknown = || Diagnostic::new("E0101", span, format!("unknown constant '{text}'"));
+    let (target, member) = match text.split_once('.') {
+        Some((module, member)) => (
+            module_namespace(scopes, namespace.file, module).ok_or_else(unknown)?,
+            member,
+        ),
+        None if scopes[&namespace].contains_key(text) => (namespace, text),
+        None => (Namespace::root(namespace.file), text),
+    };
+    let entry = scopes[&target].get(member).ok_or_else(unknown)?;
+    if !matches!(entry.symbol, Symbol::Constant(_)) {
+        return Err(Diagnostic::new(
+            "E0211",
+            span,
+            format!("'{text}' is not a constant"),
+        ));
+    }
+    if target != namespace && !entry.public {
+        return Err(Diagnostic::new(
+            "E0104",
+            span,
+            format!("'{text}' is private"),
+        ));
+    }
+    let mut value = fold_constant(scopes, target, member, visiting)?;
+    value.span = span;
+    Ok(value)
+}
+
+fn negate(value: syntax::Expr, span: Span) -> Result<syntax::ExprKind, Diagnostic> {
+    use syntax::ExprKind as K;
+    match value.kind {
+        K::I64(number) => number
+            .checked_neg()
+            .map(K::I64)
+            .ok_or_else(|| Diagnostic::new("E0211", span, "the constant overflows I64")),
+        K::F64(number) => Ok(K::F64(-number)),
+        K::F32(number) => Ok(K::F32(-number)),
+        _ => Err(not_constant(span)),
+    }
+}
+
+fn arithmetic(
+    op: Binary,
+    left: syntax::Expr,
+    right: syntax::Expr,
+    span: Span,
+) -> Result<syntax::ExprKind, Diagnostic> {
+    use syntax::ExprKind as K;
+    let overflow = || Diagnostic::new("E0211", span, "the constant overflows I64");
+    let finite = |number: f64| {
+        if number.is_finite() {
+            Ok(number)
+        } else {
+            Err(Diagnostic::new("E0211", span, "the constant is not finite"))
+        }
+    };
+    let float = |op: Binary, a: f64, b: f64| match op {
+        Binary::Add => a + b,
+        Binary::Sub => a - b,
+        Binary::Mul => a * b,
+        _ => a / b,
+    };
+    match (left.kind, right.kind) {
+        (K::I64(a), K::I64(b)) => match op {
+            Binary::Add => a.checked_add(b).map(K::I64).ok_or_else(overflow),
+            Binary::Sub => a.checked_sub(b).map(K::I64).ok_or_else(overflow),
+            Binary::Mul => a.checked_mul(b).map(K::I64).ok_or_else(overflow),
+            _ => Err(Diagnostic::new(
+                "E0211",
+                span,
+                "integer division is not defined in a constant; write one operand as a float",
+            )),
+        },
+        (K::F64(a), K::F64(b)) => Ok(K::F64(finite(float(op, a, b))?)),
+        (K::I64(a), K::F64(b)) => Ok(K::F64(finite(float(op, a as f64, b))?)),
+        (K::F64(a), K::I64(b)) => Ok(K::F64(finite(float(op, a, b as f64))?)),
+        (K::F32(a), K::F32(b)) => Ok(K::F32(finite(float(op, f64::from(a), f64::from(b)))? as f32)),
+        (K::I64(a), K::F32(b)) => Ok(K::F32(finite(float(op, a as f64, f64::from(b)))? as f32)),
+        (K::F32(a), K::I64(b)) => Ok(K::F32(finite(float(op, f64::from(a), b as f64))? as f32)),
+        (K::F32(_), K::F64(_)) | (K::F64(_), K::F32(_)) => Err(Diagnostic::new(
+            "E0201",
+            span,
+            "a constant cannot combine F32 and F64",
+        )),
+        _ => Err(Diagnostic::new(
+            "E0211",
+            span,
+            "a constant combines numbers; a constant with a unit is one literal such as `25.0 [K]`",
+        )),
     }
 }
 
@@ -854,22 +1068,7 @@ pub fn check(
             enums.push((namespace, item));
         }
         for (name, value) in &source.constants {
-            add_symbol(scope, name, Symbol::Constant(value))?;
-            if !matches!(
-                value.kind,
-                syntax::ExprKind::Bool(_)
-                    | syntax::ExprKind::I64(_)
-                    | syntax::ExprKind::F32(_)
-                    | syntax::ExprKind::F64(_)
-                    | syntax::ExprKind::Duration(_)
-                    | syntax::ExprKind::String(_)
-            ) {
-                return Err(Diagnostic::new(
-                    "E0211",
-                    value.span,
-                    "this slice requires a scalar literal for const",
-                ));
-            }
+            add_symbol(scope, name, Symbol::Constant(Cow::Borrowed(value)))?;
         }
         if let Some(period) = &source.period {
             let ns = duration_literal(&period.value)?;
@@ -922,6 +1121,7 @@ pub fn check(
             entry.public = true;
         }
     }
+    fold_constants(&mut scopes)?;
     for &(namespace, record) in &records {
         program.records.push(Record {
             name: qualified(namespace, &record.name),
