@@ -1,5 +1,5 @@
 use crate::eval::Value;
-use crate::ir::{BinaryMath, Expr, ExprKind, Program, Reduce, Stmt, Type};
+use crate::ir::{BinaryMath, Expr, ExprKind, IntRound, Program, Reduce, Stmt, Type};
 use crate::syntax::{Binary, Unary};
 use std::fmt::Write;
 
@@ -683,6 +683,7 @@ impl Emitter<'_> {
             ExprKind::Dot(left, right) => emit_dot(left, &self.expr(left), &self.expr(right)),
             ExprKind::Norm(value) => emit_norm(value, &self.expr(value)),
             ExprKind::ToF64(value) => format!("{} as ::core::primitive::f64", self.operand(value)),
+            ExprKind::ToInt(mode, value) => to_int_source(*mode, &self.operand(value)),
             ExprKind::ToF32(value) => format!("{} as ::core::primitive::f32", self.operand(value)),
             ExprKind::Approx {
                 left,
@@ -850,6 +851,7 @@ impl Emitter<'_> {
             | ExprKind::If(..)
             | ExprKind::Record(..)
             | ExprKind::ToF64(..)
+            | ExprKind::ToInt(..)
             | ExprKind::ToF32(..)
             | ExprKind::Abs(..)
             | ExprKind::BinaryMath(..)
@@ -1295,6 +1297,28 @@ fn fixed_binary(
         ),
         _ => format!("{left} {right}"),
     }
+}
+
+/// The Rust for `IntRound::apply`, inline so a program needs no helper and no libm.
+fn to_int_source(mode: IntRound, value: &str) -> String {
+    let finish = match mode {
+        IntRound::Exact => {
+            "if t as f64 != v { panic!(\"Cadlo float to I64 conversion is not exact\") } t"
+        }
+        IntRound::Trunc => "t",
+        IntRound::Floor => "if (t as f64) > v { t - 1 } else { t }",
+        IntRound::Round => {
+            "let f = if (t as f64) > v { t - 1 } else { t }; \
+             let above = v - f as f64; \
+             if above > 0.5 || (above == 0.5 && f % 2 != 0) { f + 1 } else { f }"
+        }
+    };
+    format!(
+        "(|v: f64| -> i64 {{ \
+         if !(v >= -9223372036854775808.0 && v < 9223372036854775808.0) {{ \
+         panic!(\"Cadlo float to I64 conversion out of range\") }} \
+         let t = v as i64; {finish} }})({value} as f64)"
+    )
 }
 
 const FIXED_HELPERS: &str = r#"
