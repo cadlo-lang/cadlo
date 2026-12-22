@@ -1,5 +1,5 @@
 use crate::eval::Value;
-use crate::ir::{Expr, ExprKind, Program, Stmt, Type};
+use crate::ir::{BinaryMath, Expr, ExprKind, Program, Reduce, Stmt, Type};
 use crate::syntax::{Binary, Unary};
 use std::fmt::Write;
 
@@ -650,6 +650,14 @@ impl Emitter<'_> {
                     self.expr(value)
                 )
             }
+            ExprKind::BinaryMath(operation, left, right) => {
+                emit_binary_math(*operation, left, &self.expr(left), &self.expr(right))
+            }
+            ExprKind::Reduce(operation, value) => {
+                emit_reduce(*operation, value, &self.expr(value))
+            }
+            ExprKind::Dot(left, right) => emit_dot(left, &self.expr(left), &self.expr(right)),
+            ExprKind::Norm(value) => emit_norm(value, &self.expr(value)),
             ExprKind::ToF64(value) => format!("{} as ::core::primitive::f64", self.operand(value)),
             ExprKind::ToF32(value) => format!("{} as ::core::primitive::f32", self.operand(value)),
             ExprKind::Approx {
@@ -732,6 +740,9 @@ impl Emitter<'_> {
                 format!("{text}{}", self.operand(value))
             }
             ExprKind::Binary(op, left, right) => {
+                if matches!(left.ty, Type::Vector(_, _)) || matches!(right.ty, Type::Vector(_, _)) {
+                    return emit_vector_binary(*op, left, right, &self.expr(left), &self.expr(right));
+                }
                 if matches!(left.ty, Type::Duration | Type::Instant) {
                     return time_binary(
                         *op,
@@ -805,6 +816,10 @@ impl Emitter<'_> {
             | ExprKind::ToF64(..)
             | ExprKind::ToF32(..)
             | ExprKind::Abs(..)
+            | ExprKind::BinaryMath(..)
+            | ExprKind::Reduce(..)
+            | ExprKind::Dot(..)
+            | ExprKind::Norm(..)
             | ExprKind::Approx { .. }
             | ExprKind::Length(..)
             | ExprKind::Index(..)
@@ -823,6 +838,177 @@ impl Emitter<'_> {
             ExprKind::Local(slot) => format!("local_{slot}"),
             _ => self.operand(expr),
         }
+    }
+}
+
+fn emit_binary_math(
+    operation: BinaryMath,
+    left: &Expr,
+    left_text: &str,
+    right_text: &str,
+) -> String {
+    match operation {
+        BinaryMath::Atan2 => {
+            let primitive = if left.ty == Type::F32 { "f32" } else { "f64" };
+            format!("::core::primitive::{primitive}::atan2({left_text}, {right_text})")
+        }
+        BinaryMath::Min | BinaryMath::Max => {
+            let method = operation.name();
+            match left.ty {
+                Type::I64 => format!("::core::primitive::i64::{method}({left_text}, {right_text})"),
+                Type::F32 => format!("::core::primitive::f32::{method}({left_text}, {right_text})"),
+                Type::Fixed(format) => format!(
+                    "({{ let __cadlo_left = {left_text}; let __cadlo_right = {right_text}; if __cadlo_left {cmp} __cadlo_right {{ __cadlo_left }} else {{ __cadlo_right }} }}) as {}",
+                    format.rust_ty(),
+                    cmp = if matches!(operation, BinaryMath::Min) {
+                        "<="
+                    } else {
+                        ">="
+                    }
+                ),
+                _ => format!("::core::primitive::f64::{method}({left_text}, {right_text})"),
+            }
+        }
+    }
+}
+
+fn emit_reduce(operation: Reduce, value: &Expr, value_text: &str) -> String {
+    let Type::Vector(item, length) = &value.ty else {
+        unreachable!("checked vector reduction");
+    };
+    let method = operation.name();
+    let mut body =
+        format!("{{ let __cadlo_vec = {value_text}; let mut __cadlo_acc = __cadlo_vec[0];");
+    for index in 1..*length {
+        match item.as_ref() {
+            Type::I64 => body.push_str(&format!(
+                " __cadlo_acc = ::core::primitive::i64::{method}(__cadlo_acc, __cadlo_vec[{index}]);"
+            )),
+            Type::F32 => body.push_str(&format!(
+                " __cadlo_acc = ::core::primitive::f32::{method}(__cadlo_acc, __cadlo_vec[{index}]);"
+            )),
+            Type::Fixed(_) => {
+                let cmp = if matches!(operation, Reduce::Min) { "<=" } else { ">=" };
+                body.push_str(&format!(
+                    " if !(__cadlo_acc {cmp} __cadlo_vec[{index}]) {{ __cadlo_acc = __cadlo_vec[{index}]; }}"
+                ));
+            }
+            _ => body.push_str(&format!(
+                " __cadlo_acc = ::core::primitive::f64::{method}(__cadlo_acc, __cadlo_vec[{index}]);"
+            )),
+        }
+    }
+    body.push_str(" __cadlo_acc }");
+    body
+}
+
+fn emit_dot(left: &Expr, left_text: &str, right_text: &str) -> String {
+    let Type::Vector(item, length) = &left.ty else {
+        unreachable!("checked dot product");
+    };
+    let mut terms = Vec::new();
+    for index in 0..*length {
+        let product = match item.as_ref() {
+            Type::I64 => format!(
+                "__cadlo_left[{index}].checked_mul(__cadlo_right[{index}]).expect(\"Cadlo I64 overflow\")"
+            ),
+            _ => format!("__cadlo_left[{index}] * __cadlo_right[{index}]"),
+        };
+        terms.push(product);
+    }
+    let sum = if matches!(item.as_ref(), Type::I64) {
+        terms.into_iter().reduce(|left, right| {
+            format!("({left}).checked_add({right}).expect(\"Cadlo I64 overflow\")")
+        })
+    } else {
+        terms
+            .into_iter()
+            .reduce(|left, right| format!("({left}) + ({right})"))
+    }
+    .expect("checked non-empty vector");
+    format!("{{ let __cadlo_left = {left_text}; let __cadlo_right = {right_text}; {sum} }}")
+}
+
+fn emit_norm(value: &Expr, value_text: &str) -> String {
+    let Type::Vector(item, length) = &value.ty else {
+        unreachable!("checked vector norm");
+    };
+    let primitive = if matches!(item.as_ref(), Type::F32) {
+        "f32"
+    } else {
+        "f64"
+    };
+    let mut terms = Vec::new();
+    for index in 0..*length {
+        terms.push(format!("__cadlo_vec[{index}] * __cadlo_vec[{index}]"));
+    }
+    let sum = terms
+        .into_iter()
+        .reduce(|left, right| format!("({left}) + ({right})"))
+        .expect("checked non-empty vector");
+    format!("{{ let __cadlo_vec = {value_text}; ::core::primitive::{primitive}::sqrt({sum}) }}")
+}
+
+fn emit_vector_binary(
+    op: Binary,
+    left: &Expr,
+    right: &Expr,
+    left_text: &str,
+    right_text: &str,
+) -> String {
+    let (vector, vector_text, scale_text, vector_on_left) = if matches!(left.ty, Type::Vector(_, _))
+    {
+        (left, left_text, right_text, true)
+    } else {
+        (right, right_text, left_text, false)
+    };
+    let Type::Vector(item, length) = &vector.ty else {
+        unreachable!("checked vector operation");
+    };
+    let mut elements = Vec::new();
+    for index in 0..*length {
+        let element = match op {
+            Binary::Add | Binary::Sub if matches!(item.as_ref(), Type::I64) => {
+                let method = if matches!(op, Binary::Add) {
+                    "checked_add"
+                } else {
+                    "checked_sub"
+                };
+                format!(
+                    "__cadlo_left[{index}].{method}(__cadlo_right[{index}]).expect(\"Cadlo I64 overflow\")"
+                )
+            }
+            Binary::Add => format!("__cadlo_left[{index}] + __cadlo_right[{index}]"),
+            Binary::Sub => format!("__cadlo_left[{index}] - __cadlo_right[{index}]"),
+            Binary::Mul if matches!(item.as_ref(), Type::I64) => {
+                if vector_on_left {
+                    format!(
+                        "__cadlo_vec[{index}].checked_mul(__cadlo_scale).expect(\"Cadlo I64 overflow\")"
+                    )
+                } else {
+                    format!(
+                        "__cadlo_scale.checked_mul(__cadlo_vec[{index}]).expect(\"Cadlo I64 overflow\")"
+                    )
+                }
+            }
+            Binary::Mul => format!("__cadlo_vec[{index}] * __cadlo_scale"),
+            Binary::Div if matches!(item.as_ref(), Type::I64) => format!(
+                "__cadlo_vec[{index}].checked_div(__cadlo_scale).expect(\"Cadlo I64 division error\")"
+            ),
+            Binary::Div => format!("__cadlo_vec[{index}] / __cadlo_scale"),
+            _ => unreachable!("checked vector operator"),
+        };
+        elements.push(element);
+    }
+    match op {
+        Binary::Add | Binary::Sub => format!(
+            "{{ let __cadlo_left = {left_text}; let __cadlo_right = {right_text}; [{}] }}",
+            elements.join(", ")
+        ),
+        _ => format!(
+            "{{ let __cadlo_vec = {vector_text}; let __cadlo_scale = {scale_text}; [{}] }}",
+            elements.join(", ")
+        ),
     }
 }
 

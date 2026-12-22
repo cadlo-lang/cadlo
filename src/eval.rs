@@ -1,5 +1,5 @@
 use crate::host_runtime::{self, CsvTable};
-use crate::ir::{Expr, ExprKind, Host, Program, Stmt, Type};
+use crate::ir::{BinaryMath, Expr, ExprKind, Host, Program, Reduce, Stmt, Type};
 use crate::syntax::{Binary, Unary};
 use std::cell::Cell;
 use std::sync::Once;
@@ -440,6 +440,19 @@ impl Program {
                     other => Value::F64(operation.apply(other.number())),
                 }
             }
+            ExprKind::BinaryMath(operation, left, right) => binary_math(
+                *operation,
+                self.evaluate_expr(left, locals),
+                self.evaluate_expr(right, locals),
+            ),
+            ExprKind::Reduce(operation, value) => {
+                reduce_vector(*operation, self.evaluate_expr(value, locals))
+            }
+            ExprKind::Dot(left, right) => dot_product(
+                self.evaluate_expr(left, locals),
+                self.evaluate_expr(right, locals),
+            ),
+            ExprKind::Norm(value) => vector_norm(self.evaluate_expr(value, locals)),
             ExprKind::ToF64(value) => {
                 Value::F64(self.evaluate_expr(value, locals).integer() as f64)
             }
@@ -547,6 +560,9 @@ fn vector_index(index: i64) -> usize {
 }
 
 fn binary(op: Binary, left: Value, right: Value) -> Value {
+    if matches!(left, Value::Vector(_)) || matches!(right, Value::Vector(_)) {
+        return vector_binary(op, left, right);
+    }
     if let (Value::Variant(left_id, left, _), Value::Variant(right_id, right, _)) = (&left, &right)
     {
         let equal = (left_id, left) == (right_id, right);
@@ -747,6 +763,138 @@ fn evaluate_host(operation: Host, mut arguments: impl Iterator<Item = Value>) ->
         Host::Concat => Value::String(host_runtime::concat(argument().text(), argument().text())),
         Host::PrintLine => Value::Bool(host_runtime::print_line(argument().text())),
         Host::ErrorLine => Value::Bool(host_runtime::error_line(argument().text())),
+    }
+}
+
+fn vector_binary(op: Binary, left: Value, right: Value) -> Value {
+    match (op, left, right) {
+        (Binary::Add | Binary::Sub, Value::Vector(left), Value::Vector(right)) => Value::Vector(
+            left.into_iter()
+                .zip(right)
+                .map(|(left, right)| binary(op, left, right))
+                .collect(),
+        ),
+        (Binary::Mul, Value::Vector(items), scale) => Value::Vector(
+            items
+                .into_iter()
+                .map(|item| binary(Binary::Mul, item, scale.clone()))
+                .collect(),
+        ),
+        (Binary::Mul, scale, Value::Vector(items)) => Value::Vector(
+            items
+                .into_iter()
+                .map(|item| binary(Binary::Mul, scale.clone(), item))
+                .collect(),
+        ),
+        (Binary::Div, Value::Vector(items), scale) => Value::Vector(
+            items
+                .into_iter()
+                .map(|item| binary(Binary::Div, item, scale.clone()))
+                .collect(),
+        ),
+        _ => unreachable!("checked vector operation"),
+    }
+}
+
+fn binary_math(operation: BinaryMath, left: Value, right: Value) -> Value {
+    match operation {
+        BinaryMath::Atan2 => match (left, right) {
+            (Value::F32(y), Value::F32(x)) => Value::F32(y.atan2(x)),
+            (left, right) => Value::F64(left.number().atan2(right.number())),
+        },
+        BinaryMath::Min => min_max_value(left, right, true),
+        BinaryMath::Max => min_max_value(left, right, false),
+    }
+}
+
+fn min_max_value(left: Value, right: Value, take_min: bool) -> Value {
+    match (left, right) {
+        (Value::I64(left), Value::I64(right)) => Value::I64(if take_min {
+            left.min(right)
+        } else {
+            left.max(right)
+        }),
+        (Value::F32(left), Value::F32(right)) => Value::F32(if take_min {
+            left.min(right)
+        } else {
+            left.max(right)
+        }),
+        (Value::F64(left), Value::F64(right)) => Value::F64(if take_min {
+            left.min(right)
+        } else {
+            left.max(right)
+        }),
+        (
+            Value::Fixed {
+                raw: left,
+                bits,
+                frac,
+            },
+            Value::Fixed { raw: right, .. },
+        ) => Value::Fixed {
+            raw: if take_min {
+                left.min(right)
+            } else {
+                left.max(right)
+            },
+            bits,
+            frac,
+        },
+        _ => unreachable!("checked min/max"),
+    }
+}
+
+fn reduce_vector(operation: Reduce, value: Value) -> Value {
+    let Value::Vector(items) = value else {
+        unreachable!("checked vector reduction");
+    };
+    let mut items = items.into_iter();
+    let mut current = items.next().expect("checked non-empty vector");
+    for item in items {
+        current = min_max_value(current, item, matches!(operation, Reduce::Min));
+    }
+    current
+}
+
+fn dot_product(left: Value, right: Value) -> Value {
+    let (Value::Vector(left), Value::Vector(right)) = (left, right) else {
+        unreachable!("checked dot product");
+    };
+    let mut items = left.into_iter().zip(right);
+    let (first_left, first_right) = items.next().expect("checked non-empty vector");
+    let mut total = binary(Binary::Mul, first_left, first_right);
+    for (left, right) in items {
+        total = binary(Binary::Add, total, binary(Binary::Mul, left, right));
+    }
+    total
+}
+
+fn vector_norm(value: Value) -> Value {
+    let Value::Vector(items) = value else {
+        unreachable!("checked vector norm");
+    };
+    match items.first() {
+        Some(Value::F32(_)) => {
+            let sum = items
+                .into_iter()
+                .map(|item| match item {
+                    Value::F32(number) => number * number,
+                    _ => unreachable!("checked F32 vector"),
+                })
+                .sum::<f32>();
+            Value::F32(sum.sqrt())
+        }
+        Some(Value::F64(_)) => {
+            let sum = items
+                .into_iter()
+                .map(|item| match item {
+                    Value::F64(number) => number * number,
+                    _ => unreachable!("checked F64 vector"),
+                })
+                .sum::<f64>();
+            Value::F64(sum.sqrt())
+        }
+        _ => unreachable!("checked floating-point vector"),
     }
 }
 

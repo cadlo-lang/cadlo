@@ -41,7 +41,7 @@ Cadlo 0.2 is an early release. It runs on Linux x64 and Windows x64 and includes
 - Blocks with typed ports, `connect`, named states, a declared sample period, generic numeric types, fixed point, calibration and port ranges.
 - An interpreter for fast iteration, and generated Rust from the same typed program.
 - `cadlo test` for tests written in Cadlo, run in the interpreter or as generated Rust, with identical verdicts.
-- `std.Control` and `std.Blocks`, with saturation, PI, filters, rate limiting, and the standard stimulus and arithmetic blocks.
+- `std.Control`, `std.Blocks` and `std.Math`, with saturation, PI, filters, rate limiting, generic clamp, and scalar and vector math primitives.
 - Closed-loop examples against discrete-time thermal, DC-motor and BLDC plants written in Cadlo.
 - Syntax highlighting and interactive block and state diagrams for VS Code in [`editors/vscode`](editors/vscode), with native ELK layout for composite blocks.
 
@@ -76,7 +76,7 @@ cargo build --release --locked
 cargo test --locked
 ```
 
-The [thermal example](examples/thermal/README.md) also compares Cadlo against a Julia reference. The [BLDC example](examples/bldc/README.md) runs a field-oriented current loop through the interpreter, generated Rust and Julia.
+The [thermal example](examples/thermal/README.md) also compares Cadlo against a Julia reference. The [BLDC example](examples/bldc/README.md) runs a field-oriented current loop through the interpreter, generated Rust and Julia. The [three-phase FOC step](examples/bldc/foc.cadlo) uses vector math for Park transforms and duty conversion.
 
 ## Where Cadlo fits
 
