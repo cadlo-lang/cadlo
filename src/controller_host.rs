@@ -203,6 +203,7 @@ impl ControllerHost {
             "protocol": PROTOCOL,
             "cadlo": env!("CARGO_PKG_VERSION"),
             "controller": {
+                "block": signature.map(|ports| ports.block.as_str()),
                 "init": self.init_name,
                 "step": self.step_name,
                 "period_ns": self.program.period(),

@@ -92,6 +92,35 @@ block Router {
 export Router every 10 ms
 "#;
 
+const TWO_BLOCKS: &str = r#"block Doubler {
+    input u: F64
+    output y: F64
+    step {
+        y = 2.0 * u
+    }
+}
+
+block Tripler {
+    input u: F64
+    output y: F64
+    step {
+        y = 3.0 * u
+    }
+}
+
+export Doubler every 10 ms
+export Tripler every 10 ms
+"#;
+
+const FUNCTIONS: &str = r#"period 1 s
+export fn init() -> I64 {
+    return 0
+}
+export fn step(previous: I64, input: I64) -> (I64, I64) {
+    return (previous + 1, previous + input)
+}
+"#;
+
 const SUPERVISOR: &str = include_str!("../examples/thermal/supervisor.cadlo");
 
 struct Host {
@@ -103,8 +132,13 @@ struct Host {
 
 impl Host {
     fn start(path: &str) -> Self {
+        Self::start_with(path, &[])
+    }
+
+    fn start_with(path: &str, options: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_cadlo"))
             .args(["host", path])
+            .args(options)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -174,6 +208,7 @@ fn describe_reports_the_schema_units_parameters_and_period() {
     assert_eq!(described["cadlo"], env!("CARGO_PKG_VERSION"));
     let controller = &described["controller"];
     assert_eq!(controller["period_ns"], 10_000_000);
+    assert_eq!(controller["block"], "Regulator");
     assert_eq!(
         controller["inputs"],
         json!([
@@ -443,6 +478,65 @@ fn enums_records_and_vectors_cross_by_name_and_shape() {
         "invalid-input"
     );
     assert_eq!(host.step(1, valid)["next"], "Idle");
+    host.close();
+}
+
+#[test]
+fn a_source_that_exports_several_blocks_needs_one_named() {
+    let scratch = Scratch::new();
+    let path = scratch.write("two.cadlo", TWO_BLOCKS);
+    for (block, factor) in [("Doubler", 2.0), ("Tripler", 3.0)] {
+        let mut host = Host::start_with(&path, &["--block", block]);
+        let controller = host.ok("describe", json!({}))["controller"].clone();
+        assert_eq!(controller["block"], block);
+        host.ok("initialize", json!({}));
+        assert_eq!(host.step(0, json!({ "u": 1.0 }))["y"], factor);
+        host.close();
+    }
+    // The block option can come before or after the entry-point names.
+    let mut host = Host::start_with(&path, &["init", "step", "--block", "Tripler"]);
+    assert_eq!(
+        host.ok("describe", json!({}))["controller"]["block"],
+        "Tripler"
+    );
+    host.close();
+
+    for (options, expected) in [
+        (vec![], "--block"),
+        (vec!["--block", "Nope"], "Nope"),
+        (vec!["--block"], "--block needs a name"),
+        (vec!["--verbose"], "unknown host option"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cadlo"))
+            .args(["host", &path])
+            .args(&options)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{options:?}");
+        assert!(
+            output.stdout.is_empty(),
+            "{options:?}: a refused host writes no protocol output"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{options:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_controller_written_as_functions_has_no_block_and_names_its_bare_ports() {
+    let scratch = Scratch::new();
+    let mut host = Host::start(&scratch.write("functions.cadlo", FUNCTIONS));
+    let described = host.ok("describe", json!({}));
+    let controller = &described["controller"];
+    assert_eq!(controller["block"], Value::Null);
+    assert_eq!(controller["period_ns"], 1_000_000_000_i64);
+    assert_eq!(controller["inputs"][0]["name"], "input");
+    assert_eq!(controller["outputs"][0]["name"], "output");
+    assert_eq!(described["capabilities"], json!(["parameters", "reset"]));
+    host.ok("initialize", json!({ "period_ns": 1_000_000_000_i64 }));
+    assert_eq!(host.step(0, json!({ "input": 5 }))["output"], 5);
+    assert_eq!(host.step(1, json!({ "input": 5 }))["output"], 6);
     host.close();
 }
 
