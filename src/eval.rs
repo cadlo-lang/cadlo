@@ -756,6 +756,7 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
                 frac: left_fmt.frac,
             },
             Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
+            Binary::ElMul | Binary::ElDiv => unreachable!("lowered to element operations"),
         };
     }
     if let (Value::F32(left), Value::F32(right)) = (&left, &right) {
@@ -771,6 +772,7 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
             Binary::Mul => Value::F32(left * right),
             Binary::Div => Value::F32(left / right),
             Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
+            Binary::ElMul | Binary::ElDiv => unreachable!("lowered to element operations"),
         };
     }
     let (left, right) = (left.number(), right.number());
@@ -786,6 +788,7 @@ fn binary(op: Binary, left: Value, right: Value) -> Value {
         Binary::Mul => Value::F64(left * right),
         Binary::Div => Value::F64(left / right),
         Binary::Or | Binary::And => unreachable!("handled with short-circuit evaluation"),
+        Binary::ElMul | Binary::ElDiv => unreachable!("lowered to element operations"),
     }
 }
 

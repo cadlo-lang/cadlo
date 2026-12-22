@@ -383,6 +383,9 @@ pub enum Binary {
     Sub,
     Mul,
     Div,
+    /// `.*` and `./`: element by element, for vectors and matrices of one shape.
+    ElMul,
+    ElDiv,
 }
 
 /// Tokens of the Cadlo lexer.
@@ -568,6 +571,8 @@ pub(crate) fn lex(source: &str) -> (Vec<Token<'_>>, Vec<Diagnostic>) {
                     ('=', Some('=')) => Some(Kind::Op(Binary::Eq)),
                     ('!', Some('=')) => Some(Kind::Op(Binary::Ne)),
                     ('~', Some('=')) => Some(Kind::Approx),
+                    ('.', Some('*')) => Some(Kind::Op(Binary::ElMul)),
+                    ('.', Some('/')) => Some(Kind::Op(Binary::ElDiv)),
                     ('&', Some('&')) => Some(Kind::Op(Binary::And)),
                     ('|', Some('|')) => Some(Kind::Op(Binary::Or)),
                     _ => None,
@@ -2064,7 +2069,7 @@ impl<'a> Parser<'a> {
                 Binary::Eq | Binary::Ne => 3,
                 Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge => 4,
                 Binary::Add | Binary::Sub => 5,
-                Binary::Mul | Binary::Div => 6,
+                Binary::Mul | Binary::Div | Binary::ElMul | Binary::ElDiv => 6,
             };
             if precedence < min_precedence {
                 break;

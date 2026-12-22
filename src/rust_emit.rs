@@ -819,6 +819,9 @@ impl Emitter<'_> {
                     Binary::Sub => "-",
                     Binary::Mul => "*",
                     Binary::Div => "/",
+                    Binary::ElMul | Binary::ElDiv => {
+                        unreachable!("lowered to element operations")
+                    }
                 };
                 format!("{} {text} {}", self.operand(left), self.operand(right))
             }
