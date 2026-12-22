@@ -172,6 +172,7 @@ pub enum ExprKind {
     Host(Host, Vec<Expr>),
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
     Approx {
         left: Box<Expr>,
         right: Box<Expr>,
@@ -1893,6 +1894,33 @@ impl Checker<'_> {
                     ty: Type::Bool,
                     span: source.span,
                 });
+            }
+            E::If(condition, then, otherwise) => {
+                let condition_checked = self.expr(condition, initialized)?;
+                self.require(condition.span, &Type::Bool, &condition_checked.ty)?;
+                let mut then_checked = self.expr(then, initialized)?;
+                let mut otherwise_checked = self.expr(otherwise, initialized)?;
+                if then_checked.ty != otherwise_checked.ty {
+                    let target = then_checked.ty.clone();
+                    match self.coerce(otherwise_checked, &target) {
+                        Ok(value) => otherwise_checked = value,
+                        Err(_) => {
+                            // The else value is rebuilt, as `coerce` consumed it.
+                            otherwise_checked = self.expr(otherwise, initialized)?;
+                            let target = otherwise_checked.ty.clone();
+                            then_checked = self.coerce(then_checked, &target)?;
+                        }
+                    }
+                }
+                let ty = then_checked.ty.clone();
+                (
+                    ExprKind::If(
+                        Box::new(condition_checked),
+                        Box::new(then_checked),
+                        Box::new(otherwise_checked),
+                    ),
+                    ty,
+                )
             }
             E::Unit(inner, _) => return self.check_expr(inner, initialized),
             E::String(value) => {

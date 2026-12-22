@@ -763,6 +763,12 @@ impl Emitter<'_> {
                 };
                 format!("{text}{}", self.operand(value))
             }
+            ExprKind::If(condition, then, otherwise) => format!(
+                "if {} {{ {} }} else {{ {} }}",
+                self.expr(condition),
+                self.expr(then),
+                self.expr(otherwise)
+            ),
             ExprKind::Binary(op, left, right) => {
                 if matches!(left.ty, Type::Matrix(_, _, _))
                     || matches!(right.ty, Type::Matrix(_, _, _))
@@ -841,6 +847,7 @@ impl Emitter<'_> {
         match expr.kind {
             ExprKind::Unary(..)
             | ExprKind::Binary(..)
+            | ExprKind::If(..)
             | ExprKind::Record(..)
             | ExprKind::ToF64(..)
             | ExprKind::ToF32(..)
