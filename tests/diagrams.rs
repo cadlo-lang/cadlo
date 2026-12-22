@@ -122,6 +122,42 @@ fn a_state_diagram_shows_priorities_and_star_transitions() {
 }
 
 #[test]
+fn drive_state_transitions_route_around_state_boxes() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/bldc/current_control.cadlo");
+    let document = cadlo::Program::diagram(&path, None).unwrap();
+    let svg = document.svg().unwrap();
+    let path_for = |id: &str| {
+        let (_, group) = svg.split_once(id).unwrap();
+        group
+            .split_once("<path d=\"")
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+    };
+    let self_loop = path_for("transition:Drive.Disabled.0.0");
+    let skip = path_for("transition:Drive.Starting.0.1");
+    let adjacent = path_for("transition:Drive.Disabled.0.1");
+    assert_eq!(self_loop.matches('V').count(), 2, "{self_loop}");
+    assert_eq!(skip.matches('V').count(), 2, "{skip}");
+    assert!(!adjacent.contains('V'), "{adjacent}");
+    let source_x = self_loop.trim_start_matches('M').split_once(' ').unwrap().0;
+    let target_x = self_loop
+        .split_once('H')
+        .unwrap()
+        .1
+        .split_once('V')
+        .unwrap()
+        .0;
+    assert_ne!(
+        source_x, target_x,
+        "The self-transition must use two distinct ports"
+    );
+}
+
+#[test]
 fn an_unsaved_buffer_redraws_the_diagram() {
     let scratch = Scratch::new();
     let path = scratch.write("hotend.cadlo", HOTEND);

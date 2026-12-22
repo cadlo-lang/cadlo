@@ -240,11 +240,33 @@ fn render_states(project: &Project, item: &Checked, name: &str) -> String {
     } else {
         flow
     };
+    let columns: BTreeMap<_, _> = row
+        .iter()
+        .enumerate()
+        .map(|(index, state)| (state.name.text.as_str(), index))
+        .collect();
+    let mut upper_lanes = 0;
+    let mut lower_lanes = 0;
+    for (index, state) in row.iter().enumerate() {
+        for arm in state.transitions.iter().flat_map(|chain| &chain.arms) {
+            if let Some(&target) = columns.get(arm.target.text.as_str()) {
+                if target <= index {
+                    upper_lanes += 1;
+                } else if target > index + 1 {
+                    lower_lanes += 1;
+                }
+            }
+        }
+    }
+    let lane_spacing = 28.0;
+    let row_y = 76.0 + upper_lanes as f64 * lane_spacing;
+    let lower_edge = row_y + box_h + lower_lanes as f64 * lane_spacing;
+    let terminal_y = lower_edge + 82.0;
     let mut positions = BTreeMap::new();
     for (index, state) in row.iter().enumerate() {
         positions.insert(
             state.name.text.clone(),
-            (80.0 + index as f64 * (box_w + gap), 90.0),
+            (80.0 + index as f64 * (box_w + gap), row_y),
         );
     }
     for (index, state) in terminals.iter().enumerate() {
@@ -255,17 +277,33 @@ fn render_states(project: &Project, item: &Checked, name: &str) -> String {
                 })
             })
         });
-        let x = source
+        let mut x = source
             .and_then(|name| positions.get(&name).map(|(x, _)| *x))
             .unwrap_or(80.0 + index as f64 * (box_w + gap));
-        positions.insert(state.name.text.clone(), (x, 220.0));
+        while positions.values().any(|&(other_x, other_y)| {
+            (other_y - terminal_y).abs() < 1.0 && (other_x - x).abs() < box_w + gap
+        }) {
+            x += box_w + gap;
+        }
+        positions.insert(state.name.text.clone(), (x, terminal_y));
     }
     let width = positions
         .values()
         .map(|(x, _)| x + box_w + 80.0)
         .fold(640.0, f64::max);
-    let height = if terminals.is_empty() { 240.0 } else { 360.0 }
-        + item.def.block.any_transitions.len() as f64 * 36.0;
+    let diagram_bottom = if terminals.is_empty() {
+        lower_edge
+    } else {
+        terminal_y + box_h
+    };
+    let any_count: usize = item
+        .def
+        .block
+        .any_transitions
+        .iter()
+        .map(|chain| chain.arms.len())
+        .sum();
+    let height = diagram_bottom + 72.0 + any_count as f64 * 48.0;
 
     let mut svg = String::new();
     let _ = write!(
@@ -290,6 +328,8 @@ fn render_states(project: &Project, item: &Checked, name: &str) -> String {
         );
     }
 
+    let mut upper_lane = 0;
+    let mut lower_lane = 0;
     for state in states {
         for (chain_index, chain) in state.transitions.iter().enumerate() {
             for (arm_index, arm) in chain.arms.iter().enumerate() {
@@ -303,30 +343,41 @@ fn render_states(project: &Project, item: &Checked, name: &str) -> String {
                 } else {
                     project.slice(arm.guard.span)
                 };
-                let (path, label_x, label_y) = if (y1 - y2).abs() < 1.0 && x2 >= x1 {
+                let same_row = (y1 - y2).abs() < 1.0;
+                let (path, label_x, label_y) = if same_row && (x2 - x1 - box_w - gap).abs() < 1.0 {
                     (
-                        format!("M{:.1} {:.1}H{:.1}", x1 + box_w, y1 + 16.0, x2),
+                        format!("M{:.1} {:.1}H{:.1}", x1 + box_w, y1 + box_h / 2.0, x2),
                         (x1 + box_w + x2) / 2.0,
-                        y1 + 8.0,
+                        y1 - 7.0,
                     )
-                } else if (y1 - y2).abs() < 1.0 {
-                    let lift = 24.0
-                        + states
-                            .iter()
-                            .position(|item| item.name.text == state.name.text)
-                            .unwrap_or(0) as f64
-                            * 16.0;
+                } else if same_row && x2 > x1 {
+                    lower_lane += 1;
+                    let lane_y = y1 + box_h + lower_lane as f64 * lane_spacing;
                     (
                         format!(
                             "M{:.1} {:.1}V{:.1}H{:.1}V{:.1}",
                             x1 + box_w / 2.0,
-                            y1,
-                            y1 - lift,
+                            y1 + box_h,
+                            lane_y,
                             x2 + box_w / 2.0,
-                            y2
+                            y2 + box_h
                         ),
                         (x1 + x2 + box_w) / 2.0,
-                        y1 - lift - 6.0,
+                        lane_y + 15.0,
+                    )
+                } else if same_row {
+                    upper_lane += 1;
+                    let lane_y = y1 - upper_lane as f64 * lane_spacing;
+                    let self_loop = (x1 - x2).abs() < 1.0;
+                    let source_x = x1 + box_w * if self_loop { 0.3 } else { 0.5 };
+                    let target_x = x2 + box_w * if self_loop { 0.7 } else { 0.5 };
+                    (
+                        format!(
+                            "M{:.1} {:.1}V{:.1}H{:.1}V{:.1}",
+                            source_x, y1, lane_y, target_x, y2
+                        ),
+                        (source_x + target_x) / 2.0,
+                        lane_y - 6.0,
                     )
                 } else {
                     (
@@ -372,7 +423,7 @@ fn render_states(project: &Project, item: &Checked, name: &str) -> String {
         );
     }
 
-    let mut any_y = if terminals.is_empty() { 180.0 } else { 300.0 };
+    let mut any_y = diagram_bottom + 42.0;
     for (chain_index, chain) in item.def.block.any_transitions.iter().enumerate() {
         for (arm_index, arm) in chain.arms.iter().enumerate() {
             let (x2, y2) = positions
@@ -380,14 +431,30 @@ fn render_states(project: &Project, item: &Checked, name: &str) -> String {
                 .copied()
                 .unwrap_or((360.0, 220.0));
             let label = format!("* {}", project.slice(arm.guard.span));
+            let target_x = x2 + box_w / 2.0;
+            let mut channel_x = target_x;
+            if (y2 - row_y).abs() < 1.0 {
+                for &(x, y) in positions.values() {
+                    if (y - terminal_y).abs() < 1.0 && (x..=x + box_w).contains(&channel_x) {
+                        channel_x = x + box_w + gap / 2.0;
+                    }
+                }
+            }
+            let path = if (channel_x - target_x).abs() < 1.0 {
+                format!("M24 {:.1}H{target_x:.1}V{:.1}", any_y + 8.0, y2 + box_h)
+            } else {
+                format!(
+                    "M24 {:.1}H{channel_x:.1}V{:.1}H{target_x:.1}V{:.1}",
+                    any_y + 8.0,
+                    terminal_y - 16.0,
+                    y2 + box_h
+                )
+            };
             let _ = write!(
                 svg,
-                "<g data-id=\"transition:{name}.any.{chain_index}.{arm_index}\"><text x=\"24\" y=\"{any_y:.0}\" font-size=\"11.5\" font-weight=\"600\">from any state</text><text x=\"24\" y=\"{:.0}\" font-size=\"11.5\" fill=\"#5f5f5f\">{}</text><path d=\"M24 {:.1}H{:.1}V{:.1}\" fill=\"none\" stroke=\"#c62828\" stroke-width=\"1.25\" marker-end=\"url(#r)\"/></g>",
+                "<g data-id=\"transition:{name}.any.{chain_index}.{arm_index}\"><text x=\"24\" y=\"{any_y:.0}\" font-size=\"11.5\" font-weight=\"600\">from any state</text><text x=\"24\" y=\"{:.0}\" font-size=\"11.5\" fill=\"#5f5f5f\">{}</text><path d=\"{path}\" fill=\"none\" stroke=\"#c62828\" stroke-width=\"1.25\" marker-end=\"url(#r)\"/></g>",
                 any_y + 16.0,
                 escape(&label),
-                any_y + 8.0,
-                x2 + box_w / 2.0,
-                y2 + box_h,
             );
             any_y += 48.0;
         }
