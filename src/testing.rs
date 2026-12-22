@@ -111,6 +111,10 @@ pub fn run_file(path: &Path, calibration: &[(String, String)]) -> Result<Vec<Tes
 
 pub fn collect_tests(path: &Path) -> Result<Vec<LocatedTest>, String> {
     let project = Project::load(path)?;
+    Ok(project_tests(&project))
+}
+
+fn project_tests(project: &Project) -> Vec<LocatedTest> {
     let mut tests = Vec::new();
     for source in &project.sources {
         if source.is_bundled {
@@ -131,7 +135,29 @@ pub fn collect_tests(path: &Path) -> Result<Vec<LocatedTest>, String> {
             }
         }
     }
-    Ok(tests)
+    tests
+}
+
+/// Draw the checked composition used by a named block test.
+pub fn diagram_test(path: &Path, text: Option<&str>, name: &str) -> Result<crate::Diagram, String> {
+    let mut project = Project::load_with_text(path, text)?;
+    let mut tests = project_tests(&project)
+        .into_iter()
+        .filter(|located| located.test.name == name);
+    let located = tests
+        .next()
+        .ok_or_else(|| format!("unknown test '{name}'"))?;
+    if tests.next().is_some() {
+        return Err(format!("more than one test is named '{name}'"));
+    }
+    let TestKind::Block { period, .. } = test_kind(&located.test)? else {
+        return Err(format!("test '{name}' does not wire blocks"));
+    };
+    let root = inject_block_test(&mut project, &located.test, period)?;
+    crate::generics::specialize(&mut project).map_err(|error| project.render(error))?;
+    let tree = crate::blocks::check_tree(&mut project, Some(&root))
+        .map_err(|error| project.render(error))?;
+    crate::diagram::build_named(&project, &tree, &path.display().to_string(), Some(name))
 }
 
 #[derive(Clone, Debug)]
@@ -328,11 +354,19 @@ fn inject_block_test(project: &mut Project, test: &Test, period: i64) -> Result<
         ));
     }
     project.sources[0].ast.root.blocks.push(block);
+    let period_span = test
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TestItem::Run { period, .. } => Some(period.span),
+            _ => None,
+        })
+        .unwrap_or(test.span);
     project.sources[0].ast.root.exports.push(ExportBlock {
         name: ident(&name, test.span),
         period: Expr {
             kind: ExprKind::Duration(period),
-            span: test.span,
+            span: period_span,
         },
         span: test.span,
     });

@@ -4,6 +4,10 @@
 
 Composite block diagrams use elk-rs to lay out the checked signal graph, including the individual input and output ports and orthogonal connection paths. Cadlo renders the resulting geometry as SVG in Rust, together with the compiler's execution-order badges. The CLI and the editor share this renderer, and the JSON view preserves links from diagram elements to their source locations.
 
+Statecharts use the checked state graph, including labelled guarded transitions, transition priorities and compact state action summaries. Global transitions appear as rules above the statechart. A block with explicit states has a statechart icon in its enclosing block diagram. Select the icon to open that child's chart and use the view selector or Back to block diagram button to return. Clicking a state or transition still reveals its source.
+
+Use `cadlo diagram FILE --test "NAME" --json` to draw the checked composition of a named block test and its nested views. This is the same wiring the test executes, including stimulus blocks and the plant.
+
 Build a Language Server Protocol (LSP) server after the first compile-and-replay milestone. The editor, command line, and interpreter should share the same parser, resolver, and type checker. A diagnostic should describe the same error regardless of where the user sees it. [Language Server Protocol specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 ## What to build first

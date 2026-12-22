@@ -16,6 +16,7 @@ struct BlockNode {
     id: String,
     name: String,
     kind: String,
+    has_statechart: bool,
     order: usize,
     inputs: Vec<String>,
     outputs: Vec<String>,
@@ -33,15 +34,18 @@ impl BlockNode {
         }
         let inputs = child.inputs.iter().map(port_label).collect::<Vec<_>>();
         let outputs = child.outputs.iter().map(port_label).collect::<Vec<_>>();
+        let has_statechart = !child.def.block.states.is_empty();
+        let kind_padding = if has_statechart { 52.0 } else { 32.0 };
         let width = 168.0_f64
             .max(text_width(&instance.name) + 60.0)
-            .max(text_width(&kind) + 32.0)
+            .max(text_width(&kind) + kind_padding)
             .max(longest(&inputs) + longest(&outputs) + 48.0);
         let height = PORT_START + inputs.len().max(outputs.len()).max(1) as f64 * PORT_SPACING;
         Self {
             id: format!("instance:{name}.{}", instance.name),
             name: instance.name.clone(),
             kind,
+            has_statechart,
             order,
             inputs,
             outputs,
@@ -288,7 +292,6 @@ fn draw(
         escape(&period),
         width - 24.0
     );
-
     for edge in &layout.edges {
         let _ = write!(svg, r#"<g data-id="{}">"#, escape(&edge.id));
         for section in &edge.sections {
@@ -379,6 +382,25 @@ fn draw_block(svg: &mut String, block: &BlockNode, placed: &NodePlacement) {
         y + 24.0,
         block.order
     );
+    if block.has_statechart {
+        let view = block.id.strip_prefix("instance:").unwrap_or(&block.id);
+        let _ = write!(
+            svg,
+            r##"<g data-view="{}" role="button" tabindex="0" aria-label="Open statechart for {}"><title>Open statechart</title><rect x="{:.1}" y="{:.1}" width="28" height="18" rx="4" fill="#e6f1ed"/><rect x="{:.1}" y="{:.1}" width="7" height="6" rx="2" fill="none" stroke="#245747"/><rect x="{:.1}" y="{:.1}" width="7" height="6" rx="2" fill="none" stroke="#245747"/><path d="M{:.1} {:.1}H{:.1}" stroke="#245747" stroke-width="1.2"/></g>"##,
+            escape(view),
+            escape(&block.name),
+            x + width - 37.0,
+            y + 26.0,
+            x + width - 33.0,
+            y + 32.0,
+            x + width - 20.0,
+            y + 32.0,
+            x + width - 26.0,
+            y + 35.0,
+            x + width - 20.0
+        );
+    }
+
     for (labels, input) in [(&block.inputs, true), (&block.outputs, false)] {
         for (index, label) in labels.iter().enumerate() {
             let py = y + port_y(index);

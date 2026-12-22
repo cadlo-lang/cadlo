@@ -58,11 +58,16 @@ try {
     $tracePath = Join-Path $stage 'thermal.csv'
     $diagramPath = Join-Path $stage 'controller.svg'
     $plotPath = Join-Path $stage 'thermal-response.svg'
-    $motorPath = Join-Path $stage 'motor.svg'
+    $driveTest = 'drive starts a free shaft and holds 600 rpm'
     [IO.File]::WriteAllText($tracePath, $csv)
     Invoke-Cadlo -Arguments @('diagram', $controller, '--output', $diagramPath) | Write-Host
     Invoke-Cadlo -Arguments @('plot', $tracePath, '--series', 'temperature_c', '--output', $plotPath) | Write-Host
-    Invoke-Cadlo -Arguments @('diagram', $drive, '--block', 'Drive', '--output', $motorPath) | Write-Host
+    $driveViews = (Invoke-Cadlo -Arguments @('diagram', $drive, '--test', $driveTest, '--json') -join "`n") | ConvertFrom-Json
+    $driveBlocks = $driveViews.views | Where-Object { $_.kind -eq 'blocks' } | Select-Object -First 1
+    $driveStatechart = $driveViews.views | Where-Object { $_.kind -eq 'states' -and $_.name -eq "$driveTest.drive" } | Select-Object -First 1
+    if (-not $driveBlocks.svg -or -not $driveStatechart.svg) {
+        throw 'The Drive block test did not produce both a block diagram and its statechart.'
+    }
 
     $bundle = [ordered]@{
         schemaVersion = 1
@@ -78,7 +83,9 @@ try {
         }
         motor = [ordered]@{
             source = Get-Content -LiteralPath $drive -Raw
-            diagramSvg = Get-Content -LiteralPath $motorPath -Raw
+            testName = $driveTest
+            blockDiagramSvg = $driveBlocks.svg
+            diagramSvg = $driveStatechart.svg
         }
     }
     $bundlePath = Join-Path $distribution "cadlo-$version-website.json"

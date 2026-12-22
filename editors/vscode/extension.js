@@ -187,13 +187,15 @@ function diagramHtml(payload) {
     header { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #ddd; }
     #view { flex: 1; overflow: auto; padding: 8px; }
     svg { max-width: 100%; height: auto; }
-    [data-id] { cursor: pointer; }
+    [data-id], [data-view] { cursor: pointer; }
+    [data-view]:focus-visible { outline: 2px solid #245747; outline-offset: 3px; }
   </style>
 </head>
 <body>
   <header>
     <strong>${escapeHtml(payload.block || "Diagram")}</strong>
     <select id="views">${options}</select>
+    <button id="overview" type="button">Back to block diagram</button>
   </header>
   <div id="view"></div>
   <script nonce="${nonce}">
@@ -201,8 +203,11 @@ function diagramHtml(payload) {
     const payload = ${encoded};
     const view = document.getElementById("view");
     const select = document.getElementById("views");
+    const overview = document.getElementById("overview");
     function show(index) {
       const current = payload.views[index];
+      select.value = String(index);
+      overview.hidden = index === 0 || payload.views[0]?.kind !== "blocks";
       view.innerHTML = current ? current.svg : "";
       view.querySelectorAll("[data-id]").forEach((node) => {
         node.addEventListener("click", (event) => {
@@ -213,8 +218,21 @@ function diagramHtml(payload) {
           }
         });
       });
+      view.querySelectorAll("[data-view]").forEach((node) => {
+        const open = (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const index = payload.views.findIndex((item) => item.name === node.getAttribute("data-view"));
+          if (index >= 0) show(index);
+        };
+        node.addEventListener("click", open);
+        node.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") open(event);
+        });
+      });
     }
     select.addEventListener("change", () => show(Number(select.value)));
+    overview.addEventListener("click", () => show(0));
     show(0);
   </script>
 </body>
