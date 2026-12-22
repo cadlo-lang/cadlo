@@ -2925,6 +2925,33 @@ fn check_units(
             units.insert(port.name.clone(), unit.clone());
         }
     }
+    // An initial value or default must carry the unit of its port. A bare number takes the port's
+    // unit; a number in another unit is a mistake.
+    for port in params
+        .iter()
+        .chain(calibrations)
+        .chain(inputs)
+        .chain(outputs)
+        .chain(vars)
+    {
+        let (Some(expected), Some(default)) = (&port.unit, &port.default) else {
+            continue;
+        };
+        if let Some(actual) = expr_unit(default, &units)? {
+            if &actual != expected {
+                return Err(Diagnostic::new(
+                    "E0220",
+                    default.span,
+                    format!(
+                        "unit mismatch: '{}' is [{}], its initial value is [{}]",
+                        port.name,
+                        expected.display(),
+                        actual.display()
+                    ),
+                ));
+            }
+        }
+    }
     walk_units(statements, &mut units)
 }
 
