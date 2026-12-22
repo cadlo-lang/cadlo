@@ -1730,6 +1730,18 @@ impl<'a> Parser<'a> {
     }
 
     fn statement(&mut self) -> Parsed<Stmt> {
+        if matches!(self.token().kind, Kind::Name("while"))
+            && !matches!(
+                self.tokens.get(self.cursor + 1).map(|token| token.kind),
+                Some(Kind::Assign | Kind::Comma)
+            )
+        {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "Cadlo has no `while`: every loop is bounded, so write `for i in 1:n { ... }`",
+            ));
+        }
         if self.eat(Kind::If) {
             return self.nested(Self::if_statement);
         }

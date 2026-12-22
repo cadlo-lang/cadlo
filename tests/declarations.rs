@@ -194,6 +194,47 @@ fn a_source_that_exports_several_blocks_can_also_hold_tests() {
 }
 
 #[test]
+fn an_initial_value_must_carry_its_ports_unit() {
+    let scratch = Scratch::new();
+    let block = |initial: &str| {
+        format!(
+            "block B {{\n    input u: F64 [K]\n    output y: F64 [K] = {initial}\n    var offset: F64 [K] = {initial}\n    step {{\n        y = u\n    }}\n}}\nexport B every 10 ms\n"
+        )
+    };
+    // A bare number takes the port's unit; the same unit is accepted.
+    for initial in ["0.0", "0.0 [K]"] {
+        let path = scratch.write("unit.cadlo", &block(initial));
+        success(cadlo().args(["check", &path, "--controller"]));
+    }
+    // Another unit is a mistake, on an output and on a variable alike.
+    let path = scratch.write("unit.cadlo", &block("0.0 [W]"));
+    let failed = failure(cadlo().args(["check", &path, "--controller"]));
+    assert!(failed.contains("error[E0220]"), "{failed}");
+    assert!(
+        failed.contains("'y' is [K], its initial value is [W]"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn while_is_refused_with_the_loop_to_write_instead() {
+    let scratch = Scratch::new();
+    let path = scratch.write(
+        "loop.cadlo",
+        "test \"t\" {\n    s = 0\n    while s < 3 {\n        s = s + 1\n    }\n}\n",
+    );
+    let failed = failure(cadlo().args(["test", &path]));
+    assert!(failed.contains("Cadlo has no `while`"), "{failed}");
+    assert!(failed.contains("for i in 1:n"), "{failed}");
+    // A local named `while` is still an ordinary assignment target, not a loop.
+    let path = scratch.write(
+        "named.cadlo",
+        "test \"t\" {\n    while = 1\n    assert while == 1\n}\n",
+    );
+    success(cadlo().args(["test", &path]));
+}
+
+#[test]
 fn function_and_block_tests_run_in_both_backends() {
     let scratch = Scratch::new();
     let pi = scratch.write("pi.cadlo", PI);
