@@ -500,6 +500,11 @@ fn subst_expr(expr: &mut Expr, map: &BTreeMap<String, TypeRef>) {
             }
         }
         ExprKind::After(inner) => subst_expr(inner, map),
+        ExprKind::If(condition, then, otherwise) => {
+            subst_expr(condition, map);
+            subst_expr(then, map);
+            subst_expr(otherwise, map);
+        }
         ExprKind::Approx {
             left,
             right,
@@ -887,6 +892,11 @@ fn rewrite_expr(
         ExprKind::After(inner) => {
             **inner = rewrite_expr(ctx, inner, env, None)?;
         }
+        ExprKind::If(condition, then, otherwise) => {
+            **condition = rewrite_expr(ctx, condition, env, None)?;
+            **then = rewrite_expr(ctx, then, env, expected)?;
+            **otherwise = rewrite_expr(ctx, otherwise, env, expected)?;
+        }
         ExprKind::Approx {
             left,
             right,
@@ -1073,6 +1083,9 @@ fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>) -> Option<TypeRef> {
         ExprKind::Duration(_) => Some(named("Duration", expr.span)),
         ExprKind::Unit(inner, _) => infer_expr(inner, env),
         ExprKind::Unary(Unary::Neg, inner) => infer_expr(inner, env),
+        ExprKind::If(_, then, otherwise) => {
+            infer_expr(then, env).or_else(|| infer_expr(otherwise, env))
+        }
         ExprKind::Binary(Binary::Add | Binary::Sub | Binary::Mul | Binary::Div, left, right) => {
             infer_expr(left, env).or_else(|| infer_expr(right, env))
         }

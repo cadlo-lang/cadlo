@@ -355,6 +355,7 @@ pub enum ExprKind {
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     After(Box<Expr>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
     Approx {
         left: Box<Expr>,
         right: Box<Expr>,
@@ -2064,7 +2065,42 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
+    fn if_expression(&mut self) -> Parsed<Expr> {
+        let start = self.take().span.start;
+        let condition = self.expr(0)?;
+        self.expect(Kind::LeftBrace, "'{' after the condition")?;
+        self.lines();
+        let then = self.expr(0)?;
+        self.lines();
+        self.expect(Kind::RightBrace, "'}' to close the value")?;
+        if !self.eat(Kind::Else) {
+            return Err(Diagnostic::new(
+                "E0002",
+                self.token().span,
+                "an `if` expression needs an `else { ... }` value",
+            ));
+        }
+        let otherwise = if self.at(Kind::If) {
+            self.if_expression()?
+        } else {
+            self.expect(Kind::LeftBrace, "'{' or 'if' after 'else'")?;
+            self.lines();
+            let value = self.expr(0)?;
+            self.lines();
+            self.expect(Kind::RightBrace, "'}' to close the value")?;
+            value
+        };
+        let end = self.tokens[self.cursor - 1].span.end;
+        Ok(Expr {
+            kind: ExprKind::If(Box::new(condition), Box::new(then), Box::new(otherwise)),
+            span: Span { start, end },
+        })
+    }
+
     fn prefix(&mut self) -> Parsed<Expr> {
+        if self.at(Kind::If) {
+            return self.if_expression();
+        }
         let token = self.token();
         let kind = match token.kind {
             Kind::String(raw) => {

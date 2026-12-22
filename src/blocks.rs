@@ -2609,6 +2609,11 @@ fn strip_units_in_expr(expr: &mut Expr) {
                 strip_units_in_expr(value);
             }
         }
+        ExprKind::If(condition, then, otherwise) => {
+            strip_units_in_expr(condition);
+            strip_units_in_expr(then);
+            strip_units_in_expr(otherwise);
+        }
         ExprKind::Approx {
             left,
             right,
@@ -2888,6 +2893,12 @@ fn expr_deps(expr: &Expr, deps: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet
             used.extend(expr_deps(index, deps));
             used
         }
+        ExprKind::If(condition, then, otherwise) => {
+            let mut used = expr_deps(condition, deps);
+            used.extend(expr_deps(then, deps));
+            used.extend(expr_deps(otherwise, deps));
+            used
+        }
         ExprKind::Tuple(items) | ExprKind::Vector(items) => items
             .iter()
             .flat_map(|item| expr_deps(item, deps))
@@ -3081,6 +3092,24 @@ fn expr_unit(expr: &Expr, units: &BTreeMap<String, Unit>) -> Result<Option<Unit>
         ExprKind::Index(base, index) => {
             expr_unit(index, units)?;
             expr_unit(base, units)
+        }
+        ExprKind::If(condition, then, otherwise) => {
+            expr_unit(condition, units)?;
+            let then_unit = expr_unit(then, units)?;
+            let otherwise_unit = expr_unit(otherwise, units)?;
+            match (then_unit, otherwise_unit) {
+                (Some(left), Some(right)) if left != right => Err(Diagnostic::new(
+                    "E0220",
+                    expr.span,
+                    format!(
+                        "unit mismatch: the branches are [{}] and [{}]",
+                        left.display(),
+                        right.display()
+                    ),
+                )),
+                (Some(unit), _) | (_, Some(unit)) => Ok(Some(unit)),
+                (None, None) => Ok(None),
+            }
         }
         ExprKind::Approx {
             left,

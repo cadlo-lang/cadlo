@@ -569,6 +569,13 @@ impl Program {
                     Unary::Neg => Value::F64(-value.number()),
                 }
             }
+            ExprKind::If(condition, then, otherwise) => {
+                if self.evaluate_expr(condition, locals).boolean() {
+                    self.evaluate_expr(then, locals)
+                } else {
+                    self.evaluate_expr(otherwise, locals)
+                }
+            }
             ExprKind::Binary(op, left, right) => {
                 let left = self.evaluate_expr(left, locals);
                 match op {
