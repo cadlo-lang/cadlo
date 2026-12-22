@@ -43,7 +43,7 @@ try {
     Invoke-Cadlo -Arguments @('test', $drive) | Write-Host
 
     $controllerSource = Get-Content -LiteralPath $controller -Raw
-    if ($controllerSource -notmatch '\bexport\s+Controller\s+every\s+([^\r\n}]+)') {
+    if ($controllerSource -notmatch '\bexport\s+(?:block\s+\w+\s*:\s*)?Controller\s+every\s+([^\r\n}]+)') {
         throw 'Thermal controller sample period not found.'
     }
     $samplePeriod = $Matches[1].Trim()

@@ -127,6 +127,8 @@ fn drive_state_transitions_route_around_state_boxes() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/bldc/current_control.cadlo");
     let document = cadlo::Program::diagram(&path, None).unwrap();
     let svg = document.svg().unwrap();
+    let state_prefix = format!("<g data-id=\"state:{}.", document.block);
+    let transition_prefix = format!("<g data-id=\"transition:{}.", document.block);
     let coordinates = |tag: &str, key: &str| -> f64 {
         tag.split_once(&format!(" {key}=\""))
             .unwrap()
@@ -138,7 +140,7 @@ fn drive_state_transitions_route_around_state_boxes() {
             .unwrap()
     };
     let boxes = svg
-        .split("<g data-id=\"state:Drive.")
+        .split(&state_prefix)
         .skip(1)
         .map(|group| {
             let rect = group
@@ -157,7 +159,7 @@ fn drive_state_transitions_route_around_state_boxes() {
         })
         .collect::<Vec<_>>();
     let paths = svg
-        .split("<g data-id=\"transition:Drive.")
+        .split(&transition_prefix)
         .skip(1)
         .filter_map(|group| {
             let group = group.split_once("</g>").unwrap().0;
