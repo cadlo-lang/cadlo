@@ -10,7 +10,7 @@ import std.Blocks
 module ThermalController {
     public Controller, State, Input, init, step
 
-    block Controller {
+    block def Controller {
         types {
             Signal = F64
         }
@@ -18,8 +18,8 @@ module ThermalController {
         input setpoint_c: Signal
         output heater: Signal
 
-        block error = Blocks.Difference<Signal>()
-        block pi = Blocks.PI<Signal>(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
+        block error: Blocks.Difference<Signal>
+        block pi: Blocks.PI<Signal>(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
 
         connect setpoint_c to error.a
         connect temperature_c to error.b
@@ -27,7 +27,7 @@ module ThermalController {
         connect pi.command to heater
     }
 
-    export Controller every 1 s
+    export block controller: Controller every 1 s
 }
 ```
 

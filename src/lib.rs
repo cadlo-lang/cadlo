@@ -507,7 +507,7 @@ fn reject_host_toml(path: &Path) -> Result<(), String> {
         for target in entrypoints.values().filter_map(toml::Value::as_str) {
             let local = target.rsplit('.').next().unwrap_or(target);
             if matches!(local, "init" | "step") {
-                exports.push("`export Name every <period>`".into());
+                exports.push("`export block name: Name every <period>`".into());
             } else {
                 exports.push(format!("`export fn {local}`"));
             }
@@ -519,7 +519,7 @@ fn reject_host_toml(path: &Path) -> Result<(), String> {
     exports.sort();
     exports.dedup();
     let hint = if exports.is_empty() {
-        "declare entry points in the source with `export Name every <period>` or `export fn`".into()
+        "declare entry points in the source with `export block name: Name every <period>` or `export fn`".into()
     } else {
         format!("add {}", exports.join(", "))
     };

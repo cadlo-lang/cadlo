@@ -114,7 +114,7 @@ fn from_any_does_not_reenter_its_target() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "latch.cadlo",
-        "block Latch {\n    input trip: Bool\n    output held: Bool = false\n    initial state Idle {\n        if trip -> Fault\n    }\n    terminal state Fault {\n        entry { held = true }\n    }\n    from any if trip -> Fault\n}\nexport Latch every 10 ms\n",
+        "block def Latch {\n    input trip: Bool\n    output held: Bool = false\n    initial state Idle {\n        if trip -> Fault\n    }\n    terminal state Fault {\n        entry { held = true }\n    }\n    from any if trip -> Fault\n}\nexport block latch: Latch every 10 ms\n",
     );
     success(cadlo().arg("check").arg(&path).arg("--controller"));
     let program = cadlo::Program::load_controller(&path, "init", "step").unwrap();
@@ -160,7 +160,7 @@ fn transition_runs_exit_then_action_then_entry() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "order.cadlo",
-        "block Order {\n    input go: Bool\n    output log: I64 = 0\n    var seen: I64 = 0\n    initial state Off {\n        exit { log = log + 1 }\n        if go -> On { log = log + 10 }\n    }\n    state On {\n        entry { log = log + 100 }\n        if not go -> Off\n    }\n}\nexport Order every 10 ms\n",
+        "block def Order {\n    input go: Bool\n    output log: I64 = 0\n    var seen: I64 = 0\n    initial state Off {\n        exit { log = log + 1 }\n        if go -> On { log = log + 10 }\n    }\n    state On {\n        entry { log = log + 100 }\n        if not go -> Off\n    }\n}\nexport block order: Order every 10 ms\n",
     );
     success(cadlo().arg("check").arg(&path).arg("--controller"));
     let program = cadlo::Program::load_controller(&path, "init", "step").unwrap();
@@ -192,7 +192,7 @@ fn after_fires_once_the_state_has_spent_the_duration() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "wait.cadlo",
-        "block Wait {\n    output y: Bool = false\n    initial state Idle {\n        if after 20 ms -> Done\n    }\n    terminal state Done {\n        entry { y = true }\n    }\n}\nexport Wait every 10 ms\n",
+        "block def Wait {\n    output y: Bool = false\n    initial state Idle {\n        if after 20 ms -> Done\n    }\n    terminal state Done {\n        entry { y = true }\n    }\n}\nexport block wait: Wait every 10 ms\n",
     );
     success(cadlo().arg("check").arg(&path).arg("--controller"));
     let program = cadlo::Program::load_controller(&path, "init", "step").unwrap();
@@ -231,7 +231,7 @@ fn overlapping_transitions_need_else() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "overlap.cadlo",
-        "block Overlap {\n    input enable: Bool\n    output y: Bool = false\n    initial state Off {\n        if enable -> On\n        if enable -> Off\n    }\n    state On {\n        if not enable -> Off\n    }\n}\nexport Overlap every 10 ms\n",
+        "block def Overlap {\n    input enable: Bool\n    output y: Bool = false\n    initial state Off {\n        if enable -> On\n        if enable -> Off\n    }\n    state On {\n        if not enable -> Off\n    }\n}\nexport block overlap: Overlap every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(
@@ -245,7 +245,7 @@ fn overlapping_else_if_arms_need_else() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "arms.cadlo",
-        "block Arms {\n    input a: Bool\n    input b: Bool\n    output y: Bool = false\n    initial state Off {\n        if a -> On\n        else if b -> Off\n        if b -> On\n    }\n    state On {\n        if not a -> Off\n    }\n}\nexport Arms every 10 ms\n",
+        "block def Arms {\n    input a: Bool\n    input b: Bool\n    output y: Bool = false\n    initial state Off {\n        if a -> On\n        else if b -> Off\n        if b -> On\n    }\n    state On {\n        if not a -> Off\n    }\n}\nexport block arms: Arms every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("can both be true"), "{message}");
@@ -256,7 +256,7 @@ fn ordinary_if_at_state_level_points_to_during() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "during.cadlo",
-        "block Bad {\n    output y: Bool = false\n    initial state Idle {\n        if true { y = true }\n    }\n}\nexport Bad every 10 ms\n",
+        "block def Bad {\n    output y: Bool = false\n    initial state Idle {\n        if true { y = true }\n    }\n}\nexport block bad: Bad every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("during { }"), "{message}");
@@ -267,14 +267,14 @@ fn unreachable_and_nonterminal_states_are_errors() {
     let scratch = Scratch::new();
     let unreachable = scratch.write(
         "reach.cadlo",
-        "block Reach {\n    output y: Bool = false\n    initial state Idle {\n        if false -> Idle\n    }\n    terminal state Lost {}\n}\nexport Reach every 10 ms\n",
+        "block def Reach {\n    output y: Bool = false\n    initial state Idle {\n        if false -> Idle\n    }\n    terminal state Lost {}\n}\nexport block reach: Reach every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&unreachable).arg("--controller"));
     assert!(message.contains("cannot be reached"), "{message}");
 
     let stuck = scratch.write(
         "stuck.cadlo",
-        "block Stuck {\n    output y: Bool = false\n    initial state Idle {}\n    state Other {\n        if true -> Idle\n    }\n}\nexport Stuck every 10 ms\n",
+        "block def Stuck {\n    output y: Bool = false\n    initial state Idle {}\n    state Other {\n        if true -> Idle\n    }\n}\nexport block stuck: Stuck every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&stuck).arg("--controller"));
     assert!(message.contains("not marked terminal"), "{message}");
@@ -285,7 +285,7 @@ fn after_must_be_a_whole_number_of_periods() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "after.cadlo",
-        "block Wait {\n    output y: Bool = false\n    initial state Idle {\n        if after 15 ms -> Idle\n    }\n}\nexport Wait every 10 ms\n",
+        "block def Wait {\n    output y: Bool = false\n    initial state Idle {\n        if after 15 ms -> Idle\n    }\n}\nexport block wait: Wait every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("whole number of periods"), "{message}");
@@ -296,7 +296,7 @@ fn output_without_initial_value_is_an_error() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "output.cadlo",
-        "block Out {\n    output y: Bool\n    initial state Idle {\n        if false -> Idle\n    }\n}\nexport Out every 10 ms\n",
+        "block def Out {\n    output y: Bool\n    initial state Idle {\n        if false -> Idle\n    }\n}\nexport block out: Out every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("no initial value"), "{message}");
@@ -307,7 +307,7 @@ fn undecidable_overlap_and_dead_guards_are_warnings() {
     let scratch = Scratch::new();
     let overlap = scratch.write(
         "unknown.cadlo",
-        "block Unknown {\n    input a: F64\n    input b: F64\n    output y: Bool = false\n    initial state Off {\n        if a > b -> On\n        if a > 0.0 -> Off\n    }\n    state On {\n        if a < 0.0 -> Off\n    }\n}\nexport Unknown every 10 ms\n",
+        "block def Unknown {\n    input a: F64\n    input b: F64\n    output y: Bool = false\n    initial state Off {\n        if a > b -> On\n        if a > 0.0 -> Off\n    }\n    state On {\n        if a < 0.0 -> Off\n    }\n}\nexport block unknown: Unknown every 10 ms\n",
     );
     let output = success(cadlo().arg("check").arg(&overlap).arg("--controller"));
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -315,7 +315,7 @@ fn undecidable_overlap_and_dead_guards_are_warnings() {
 
     let dead = scratch.write(
         "dead.cadlo",
-        "block Dead {\n    input enable: Bool\n    output y: Bool = false\n    initial state Off {\n        if true -> On\n        else if enable -> Off\n    }\n    state On {\n        if not enable -> Off\n    }\n}\nexport Dead every 10 ms\n",
+        "block def Dead {\n    input enable: Bool\n    output y: Bool = false\n    initial state Off {\n        if true -> On\n        else if enable -> Off\n    }\n    state On {\n        if not enable -> Off\n    }\n}\nexport block dead: Dead every 10 ms\n",
     );
     let output = success(cadlo().arg("check").arg(&dead).arg("--controller"));
     let stderr = String::from_utf8_lossy(&output.stderr);

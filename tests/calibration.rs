@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const GAIN: &str = r#"block Gain {
+const GAIN: &str = r#"block def Gain {
     calibration k: F64 = 2.0
     input u: F64
     output y: F64
@@ -14,10 +14,10 @@ const GAIN: &str = r#"block Gain {
     }
 }
 
-export Gain every 10 ms
+export block gain: Gain every 10 ms
 "#;
 
-const NESTED: &str = r#"block Scale {
+const NESTED: &str = r#"block def Scale {
     calibration k: F64 = 1.0
     input u: F64
     output y: F64
@@ -26,20 +26,20 @@ const NESTED: &str = r#"block Scale {
     }
 }
 
-block Outer {
+block def Outer {
     input u: F64
     output y: F64
-    block gain = Scale(k = 3.0)
+    block gain: Scale(k = 3.0)
     connect u to gain.u
     connect gain.y to y
 }
 
-export Outer every 10 ms
+export block outer: Outer every 10 ms
 "#;
 
 const TEST: &str = r#"import std.Time
 
-block Gain {
+block def Gain {
     calibration k: F64 = 2.0
     input u: F64
     output y: F64
@@ -48,7 +48,7 @@ block Gain {
     }
 }
 
-export Gain every 10 ms
+export block gain: Gain every 10 ms
 
 test "calibration override changes the gain" {
     state = init()
@@ -58,7 +58,7 @@ test "calibration override changes the gain" {
 }
 "#;
 
-const THERMAL: &str = r#"block Thermal {
+const THERMAL: &str = r#"block def Thermal {
     calibration on_c: F64 = 19.0
     calibration off_c: F64 = 21.0
     input temperature_c: F64
@@ -78,7 +78,7 @@ const THERMAL: &str = r#"block Thermal {
     }
 }
 
-export Thermal every 1 s
+export block thermal: Thermal every 1 s
 "#;
 
 #[test]
@@ -194,7 +194,7 @@ fn calibration_requires_a_default() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "missing.cadlo",
-        "block Gain {\n    calibration k: F64\n    input u: F64\n    output y: F64\n    step { y = k * u }\n}\nexport Gain every 10 ms\n",
+        "block def Gain {\n    calibration k: F64\n    input u: F64\n    output y: F64\n    step { y = k * u }\n}\nexport block gain: Gain every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("default"), "{message}");

@@ -1,4 +1,4 @@
-block Thermal {
+block def Thermal {
     input temperature_c: F64
     input sensor_ok: Bool
     output heating: Bool
@@ -16,4 +16,4 @@ block Thermal {
     }
 }
 
-export Thermal every 1 s
+export block thermal: Thermal every 1 s

@@ -32,6 +32,7 @@ fn specialize_scope(
     module: Option<String>,
     config: &BTreeMap<String, TypeRef>,
 ) -> Result<(), Diagnostic> {
+    lower_export_usages(project, file, module.as_deref(), config)?;
     let mut pending = Vec::new();
     {
         let scope = scope(project, file, module.as_deref());
@@ -182,6 +183,116 @@ fn specialize_scope(
             }
         }
     }
+    Ok(())
+}
+
+/// `export block controller: Controller<F32>(kp = 2.0) every 1 ms` becomes a block named
+/// `controller`: a copy of `Controller` with its type parameters bound and the parameter bindings
+/// as defaults. Everything after this pass sees the export as a plain concrete block of that name,
+/// so the entry point, the controller protocol and the emitted Rust all use the usage name.
+fn lower_export_usages(
+    project: &mut Project,
+    file: usize,
+    module: Option<&str>,
+    config: &BTreeMap<String, TypeRef>,
+) -> Result<(), Diagnostic> {
+    let exports = scope(project, file, module).exports.clone();
+    let mut lowered = Vec::new();
+    for mut export in exports {
+        let plain = export.ty.text == export.name.text
+            && export.type_args.is_empty()
+            && export.arguments.is_empty();
+        if plain {
+            lowered.push(export);
+            continue;
+        }
+        let existing = &scope(project, file, module).blocks;
+        if existing
+            .iter()
+            .any(|block| block.name.text == export.name.text)
+        {
+            return Err(Diagnostic::new(
+                "E0101",
+                export.name.span,
+                format!(
+                    "'{}' is already a block definition; name the export differently",
+                    export.name.text
+                ),
+            ));
+        }
+        let Some(target) = existing
+            .iter()
+            .find(|block| block.name.text == export.ty.text)
+            .cloned()
+        else {
+            return Err(Diagnostic::new(
+                "E0101",
+                export.ty.span,
+                format!(
+                    "unknown block definition '{}'; an exported block is defined in the same file or module",
+                    export.ty.text
+                ),
+            ));
+        };
+        let mut block = if target.type_params.is_empty() {
+            if !export.type_args.is_empty() {
+                return Err(Diagnostic::new(
+                    "E0222",
+                    export.span,
+                    format!("block '{}' takes no type arguments", target.name.text),
+                ));
+            }
+            let mut block = target.clone();
+            block.name = export.name.clone();
+            block
+        } else {
+            let instance = Instance {
+                name: export.name.clone(),
+                ty: export.ty.clone(),
+                type_args: export.type_args.clone(),
+                arguments: Vec::new(),
+                span: export.span,
+            };
+            let mut maps = config.clone();
+            for (name, ty) in &target.types {
+                maps.insert(name.text.clone(), ty.clone());
+            }
+            let args = resolve_args(&target, &instance, &maps)?;
+            let mut block = instantiate(&target, &args, &export.name.text)?;
+            block.name = export.name.clone();
+            block
+        };
+        for (label, value) in &export.arguments {
+            let Some(label) = label else {
+                return Err(Diagnostic::new(
+                    "E0214",
+                    value.span,
+                    "bind a block parameter by name, such as `kp = 2.0`",
+                ));
+            };
+            let Some(param) = block
+                .params
+                .iter_mut()
+                .find(|param| param.name.text == label.text)
+            else {
+                return Err(Diagnostic::new(
+                    "E0101",
+                    label.span,
+                    format!(
+                        "block '{}' has no parameter '{}'",
+                        target.name.text, label.text
+                    ),
+                ));
+            };
+            param.default = Some(value.clone());
+        }
+        scope_mut(project, file, module).blocks.push(block);
+        export.ty = export.name.clone();
+        export.type_args.clear();
+        export.arguments.clear();
+        lowered.push(export);
+    }
+    scope_mut(project, file, module).exports = lowered;
     Ok(())
 }
 

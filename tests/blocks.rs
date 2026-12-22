@@ -6,25 +6,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCALE: &str = r#"import std.Blocks
 
-block Scale {
+block def Scale {
     input u: F64
     output y: F64
-    block gain = Blocks.Gain(k = 2.0)
+    block gain: Blocks.Gain(k = 2.0)
     connect u to gain.u
     connect gain.y to y
 }
 
-export Scale every 10 ms
+export block scale: Scale every 10 ms
 "#;
 
 const LOOP: &str = r#"import std.Blocks
 
-block Loop {
+block def Loop {
     input u: F64
     output y: F64
-    block sum = Blocks.Sum()
-    block left = Blocks.Gain(k = 1.0)
-    block right = Blocks.Gain(k = 1.0)
+    block sum: Blocks.Sum
+    block left: Blocks.Gain(k = 1.0)
+    block right: Blocks.Gain(k = 1.0)
     connect u to sum.a
     connect right.y to sum.b
     connect sum.y to left.u
@@ -32,22 +32,22 @@ block Loop {
     connect right.y to y
 }
 
-export Loop every 10 ms
+export block loop: Loop every 10 ms
 "#;
 
 const DELAYED: &str = r#"import std.Blocks
 
-block Loop {
+block def Loop {
     input u: F64
     output y: F64
-    block delay = Blocks.UnitDelay(initial = 0.0)
-    block gain = Blocks.Gain(k = 1.0)
+    block delay: Blocks.UnitDelay(initial = 0.0)
+    block gain: Blocks.Gain(k = 1.0)
     connect delay.y to gain.u
     connect gain.y to delay.u
     connect delay.y to y
 }
 
-export Loop every 10 ms
+export block loop: Loop every 10 ms
 "#;
 
 #[test]
@@ -75,7 +75,7 @@ fn connection_errors_name_the_ports() {
     let scratch = Scratch::new();
     let unconnected = scratch.write(
         "open.cadlo",
-        "import std.Blocks\nblock Open {\n    output y: F64\n    block gain = Blocks.Gain(k = 1.0)\n    connect gain.y to y\n}\nexport Open every 10 ms\n",
+        "import std.Blocks\nblock def Open {\n    output y: F64\n    block gain: Blocks.Gain(k = 1.0)\n    connect gain.y to y\n}\nexport block open: Open every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&unconnected).arg("--controller"));
     assert!(
@@ -85,14 +85,14 @@ fn connection_errors_name_the_ports() {
 
     let twice = scratch.write(
         "twice.cadlo",
-        "import std.Blocks\nblock Twice {\n    input u: F64\n    output y: F64\n    block gain = Blocks.Gain(k = 1.0)\n    connect u to gain.u\n    connect u to gain.u\n    connect gain.y to y\n}\nexport Twice every 10 ms\n",
+        "import std.Blocks\nblock def Twice {\n    input u: F64\n    output y: F64\n    block gain: Blocks.Gain(k = 1.0)\n    connect u to gain.u\n    connect u to gain.u\n    connect gain.y to y\n}\nexport block twice: Twice every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&twice).arg("--controller"));
     assert!(message.contains("two sources"), "{message}");
 
     let units = scratch.write(
         "units.cadlo",
-        "block Src {\n    output y: F64 [K]\n    step { y = 1.0 }\n}\nblock Dst {\n    input u: F64 [W]\n    output y: F64 [W]\n    step { y = u }\n}\nblock Units {\n    output heater: F64 [W]\n    block src = Src()\n    block dst = Dst()\n    connect src.y to dst.u\n    connect dst.y to heater\n}\nexport Units every 10 ms\n",
+        "block def Src {\n    output y: F64 [K]\n    step { y = 1.0 }\n}\nblock def Dst {\n    input u: F64 [W]\n    output y: F64 [W]\n    step { y = u }\n}\nblock def Units {\n    output heater: F64 [W]\n    block src: Src\n    block dst: Dst\n    connect src.y to dst.u\n    connect dst.y to heater\n}\nexport block units: Units every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&units).arg("--controller"));
     assert!(
@@ -102,14 +102,14 @@ fn connection_errors_name_the_ports() {
 
     let types = scratch.write(
         "types.cadlo",
-        "block Src {\n    output y: F64\n    step { y = 1.0 }\n}\nblock Dst {\n    input u: I64\n    output y: I64\n    step { y = u }\n}\nblock Types {\n    output y: I64\n    block src = Src()\n    block dst = Dst()\n    connect src.y to dst.u\n    connect dst.y to y\n}\nexport Types every 10 ms\n",
+        "block def Src {\n    output y: F64\n    step { y = 1.0 }\n}\nblock def Dst {\n    input u: I64\n    output y: I64\n    step { y = u }\n}\nblock def Types {\n    output y: I64\n    block src: Src\n    block dst: Dst\n    connect src.y to dst.u\n    connect dst.y to y\n}\nexport block types: Types every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&types).arg("--controller"));
     assert!(message.contains("types differ"), "{message}");
 
     let arrow = scratch.write(
         "arrow.cadlo",
-        "import std.Blocks\nblock Scale {\n    input u: F64\n    output y: F64\n    block gain = Blocks.Gain(k = 1.0)\n    connect u -> gain.u\n    connect gain.y to y\n}\nexport Scale every 10 ms\n",
+        "import std.Blocks\nblock def Scale {\n    input u: F64\n    output y: F64\n    block gain: Blocks.Gain(k = 1.0)\n    connect u -> gain.u\n    connect gain.y to y\n}\nexport block scale: Scale every 10 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&arrow));
     assert!(
@@ -141,7 +141,7 @@ fn block_selects_one_exported_controller() {
     let scratch = Scratch::new();
     let path = scratch.write(
         "two.cadlo",
-        "block A {\n    input u: F64\n    output y: F64\n    step { y = u }\n}\nblock B {\n    input u: F64\n    output y: F64\n    step { y = u + 1.0 }\n}\nexport A every 10 ms\nexport B every 20 ms\n",
+        "block def A {\n    input u: F64\n    output y: F64\n    step { y = u }\n}\nblock def B {\n    input u: F64\n    output y: F64\n    step { y = u + 1.0 }\n}\nexport block a: A every 10 ms\nexport block b: B every 20 ms\n",
     );
     let message = failure(cadlo().arg("check").arg(&path).arg("--controller"));
     assert!(message.contains("--block"), "{message}");
@@ -151,9 +151,9 @@ fn block_selects_one_exported_controller() {
             .arg(&path)
             .arg("--controller")
             .arg("--block")
-            .arg("B"),
+            .arg("b"),
     );
-    let program = cadlo::Program::load_controller_block(&path, "init", "step", Some("B")).unwrap();
+    let program = cadlo::Program::load_controller_block(&path, "init", "step", Some("b")).unwrap();
     assert_eq!(program.period(), Some(20_000_000));
 }
 

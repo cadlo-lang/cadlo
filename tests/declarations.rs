@@ -23,7 +23,7 @@ test "pi_law clamps the integral" {
 const SUPERVISOR: &str = r#"
 import std.Blocks
 
-block HeaterSupervisor {
+block def HeaterSupervisor {
     input enable: Bool
     input sensor_ok: Bool
     input temperature: F64 [K]
@@ -53,10 +53,10 @@ block HeaterSupervisor {
 }
 
 test "supervisor latches a sensor fault" {
-    block dut = HeaterSupervisor()
-    block enable = Blocks.Constant(value = true)
-    block sensor = Blocks.Step(at = 10 s, before = true, after = false)
-    block temp = Blocks.Constant(value = 300.0 [K])
+    block dut: HeaterSupervisor
+    block enable: Blocks.Constant(value = true)
+    block sensor: Blocks.Step(at = 10 s, before = true, after = false)
+    block temp: Blocks.Constant(value = 300.0 [K])
 
     connect enable.y to dut.enable
     connect sensor.y to dut.sensor_ok
@@ -73,7 +73,7 @@ test "supervisor latches a sensor fault" {
 const INNER: &str = r#"
 import std.Blocks
 
-block Inner {
+block def Inner {
     output y: F64
     var integral: F64 = 0.0
     step {
@@ -82,21 +82,21 @@ block Inner {
     }
 }
 
-block Outer {
+block def Outer {
     output y: F64
-    block pi = Inner()
+    block pi: Inner
     connect pi.y to y
 }
 
 test "inner integral is visible" {
-    block controller = Outer()
+    block controller: Outer
     run every 1 s for 3 s
     assert at 2 s: controller.pi.integral == 3.0
 }
 "#;
 
 const INVARIANT: &str = r#"
-block Clamp {
+block def Clamp {
     output y: F64
     var integral: F64 = 0.0
     step {
@@ -107,14 +107,14 @@ block Clamp {
 }
 
 test "invariant fails the run" {
-    block dut = Clamp()
+    block dut: Clamp
     run every 1 s for 3 s
     assert always: dut.y <= 10.0
 }
 "#;
 
 const FORMS: &str = r#"
-block Counter {
+block def Counter {
     output y: F64
     var n: F64 = 0.0
     step {
@@ -124,7 +124,7 @@ block Counter {
 }
 
 test "always never eventually after and at" {
-    block dut = Counter()
+    block dut: Counter
     run every 1 s for 5 s
     assert always: dut.y >= 1.0
     assert never: dut.y < 0.0
@@ -136,7 +136,7 @@ test "always never eventually after and at" {
 
 const SEVERAL_EXPORTS: &str = r#"import std.Blocks
 
-block Doubler {
+block def Doubler {
     input u: F64
     output y: F64
     step {
@@ -144,7 +144,7 @@ block Doubler {
     }
 }
 
-block Tripler {
+block def Tripler {
     input u: F64
     output y: F64
     step {
@@ -152,8 +152,8 @@ block Tripler {
     }
 }
 
-export Doubler every 10 ms
-export Tripler every 10 ms
+export block doubler: Doubler every 10 ms
+export block tripler: Tripler every 10 ms
 
 fn twice(x: F64) -> F64 {
     return 2.0 * x
@@ -164,8 +164,8 @@ test "a function test needs no exported block" {
 }
 
 test "a block test names its own blocks" {
-    block source = Blocks.Constant(value = 1.5)
-    block dut = Tripler()
+    block source: Blocks.Constant(value = 1.5)
+    block dut: Tripler
     connect source.y to dut.u
     run every 10 ms for 50 ms
     assert always: dut.y == 4.5
@@ -178,7 +178,7 @@ fn a_source_that_exports_several_blocks_can_also_hold_tests() {
     // need no choice (cadlo-lang/cadlo#47).
     let scratch = Scratch::new();
     let path = scratch.write("several.cadlo", SEVERAL_EXPORTS);
-    for block in ["Doubler", "Tripler"] {
+    for block in ["doubler", "tripler"] {
         success(cadlo().args(["check", &path, "--controller", "--block", block]));
     }
     let output = success(cadlo().args(["test", &path]));
@@ -198,7 +198,7 @@ fn an_initial_value_must_carry_its_ports_unit() {
     let scratch = Scratch::new();
     let block = |initial: &str| {
         format!(
-            "block B {{\n    input u: F64 [K]\n    output y: F64 [K] = {initial}\n    var offset: F64 [K] = {initial}\n    step {{\n        y = u\n    }}\n}}\nexport B every 10 ms\n"
+            "block def B {{\n    input u: F64 [K]\n    output y: F64 [K] = {initial}\n    var offset: F64 [K] = {initial}\n    step {{\n        y = u\n    }}\n}}\nexport block b: B every 10 ms\n"
         )
     };
     // A bare number takes the port's unit; the same unit is accepted.
@@ -247,7 +247,7 @@ fn width(span: Span) -> F64 {
     return span.to - span.from
 }
 
-block Plain {
+block def Plain {
     input to: F64
     output y: F64
     step {
@@ -272,8 +272,8 @@ test "words that are keywords only in one place are names elsewhere" {
 }
 
 test "the keyword forms still work" {
-    block source = Blocks.Constant(value = 0.0)
-    block sink = Plain()
+    block source: Blocks.Constant(value = 0.0)
+    block sink: Plain
     connect source.y to sink.to
     run every 10 ms for 50 ms
     assert always: sink.y == 0.0
@@ -393,12 +393,12 @@ fn tests_are_rejected_as_exports_and_omitted_from_firmware() {
     let source = scratch.write(
         "gain.cadlo",
         r#"
-block Gain {
+block def Gain {
     input u: F64
     output y: F64
     step { y = u }
 }
-export Gain every 10 ms
+export block gain: Gain every 10 ms
 test "firmware stays free of tests" {
     assert 1 == 1
 }

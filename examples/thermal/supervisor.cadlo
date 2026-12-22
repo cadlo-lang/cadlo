@@ -1,4 +1,4 @@
-block HeaterSupervisor {
+block def HeaterSupervisor {
     input enable: Bool
     input sensor_ok: Bool
     input temperature: F64 [K]
@@ -27,4 +27,4 @@ block HeaterSupervisor {
     from any if not sensor_ok or temperature > 553.15 [K] -> Fault
 }
 
-export HeaterSupervisor every 1 s
+export block heater_supervisor: HeaterSupervisor every 1 s
