@@ -263,7 +263,7 @@ impl IntRound {
     pub fn apply(self, value: f64) -> i64 {
         const LIMIT: f64 = 9_223_372_036_854_775_808.0;
         assert!(
-            value >= -LIMIT && value < LIMIT,
+            (-LIMIT..LIMIT).contains(&value),
             "Cadlo float to I64 conversion out of range: {value}"
         );
         let truncated = value as i64;
