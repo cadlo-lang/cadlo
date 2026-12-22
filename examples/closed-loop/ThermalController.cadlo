@@ -14,10 +14,10 @@ module ThermalController {
         block error = Blocks.Difference<Signal>()
         block pi = Blocks.PI<Signal>(kp = 0.12, ki = 0.02, lower = 0.0, upper = 1.0)
 
-        connect setpoint_c -> error.a
-        connect temperature_c -> error.b
-        connect error.y -> pi.error
-        connect pi.command -> heater
+        connect setpoint_c to error.a
+        connect temperature_c to error.b
+        connect error.y to pi.error
+        connect pi.command to heater
     }
 
     export Controller every 1 s

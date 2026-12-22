@@ -58,9 +58,9 @@ test "supervisor latches a sensor fault" {
     block sensor = Blocks.Step(at = 10 s, before = true, after = false)
     block temp = Blocks.Constant(value = 300.0 [K])
 
-    connect enable.y -> dut.enable
-    connect sensor.y -> dut.sensor_ok
-    connect temp.y -> dut.temperature
+    connect enable.y to dut.enable
+    connect sensor.y to dut.sensor_ok
+    connect temp.y to dut.temperature
 
     run every 50 ms for 20 s
 
@@ -85,7 +85,7 @@ block Inner {
 block Outer {
     output y: F64
     block pi = Inner()
-    connect pi.y -> y
+    connect pi.y to y
 }
 
 test "inner integral is visible" {
@@ -166,7 +166,7 @@ test "a function test needs no exported block" {
 test "a block test names its own blocks" {
     block source = Blocks.Constant(value = 1.5)
     block dut = Tripler()
-    connect source.y -> dut.u
+    connect source.y to dut.u
     run every 10 ms for 50 ms
     assert always: dut.y == 4.5
 }

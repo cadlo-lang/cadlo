@@ -412,6 +412,7 @@ impl Emitter<'_> {
             Type::Record(index) => name(&self.program.records[*index].name),
             Type::Enum(index) => name(&self.program.enums[*index].name),
             Type::Vector(item, length) => format!("[{}; {length}]", self.ty(item)),
+            Type::Matrix(item, rows, cols) => format!("[[{}; {cols}]; {rows}]", self.ty(item)),
             Type::List(item) => format!("::std::vec::Vec<{}>", self.ty(item)),
             Type::Tuple(items) => tuple(items.iter().map(|item| self.ty(item)).collect()),
         }
@@ -593,10 +594,33 @@ impl Emitter<'_> {
                 let values = items.iter().map(|item| self.expr(item)).collect::<Vec<_>>().join(", ");
                 format!("[{values}]")
             }
+            ExprKind::Matrix(items) => {
+                let Type::Matrix(_, rows, cols) = expr.ty else {
+                    unreachable!("checked matrix");
+                };
+                let mut rendered_rows = Vec::new();
+                for row in 0..rows {
+                    let values = items[row * cols..(row + 1) * cols]
+                        .iter()
+                        .map(|item| self.expr(item))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    rendered_rows.push(format!("[{values}]"));
+                }
+                format!("[{}]", rendered_rows.join(", "))
+            }
             ExprKind::Index(base, index) => {
-                let item = format!("{}.get({}).expect(\"Cadlo vector index out of bounds\")",
-                    self.borrowable(base), vector_index(&self.expr(index)));
-                if self.program.is_copy(&expr.ty) { format!("*{item}") } else { format!("{item}.clone()") }
+                if matches!(base.ty, Type::Matrix(_, _, _)) {
+                    format!(
+                        "*{}.get({}).expect(\"Cadlo matrix index out of bounds\")",
+                        self.borrowable(base),
+                        vector_index(&self.expr(index))
+                    )
+                } else {
+                    let item = format!("{}.get({}).expect(\"Cadlo vector index out of bounds\")",
+                        self.borrowable(base), vector_index(&self.expr(index)));
+                    if self.program.is_copy(&expr.ty) { format!("*{item}") } else { format!("{item}.clone()") }
+                }
             }
             ExprKind::SetIndex(base, value, index) => format!(
                 "{{ let mut __cadlo_vec = {}; let __cadlo_value = {}; *__cadlo_vec.get_mut({}).expect(\"Cadlo vector index out of bounds\") = __cadlo_value; __cadlo_vec }}",
@@ -740,6 +764,11 @@ impl Emitter<'_> {
                 format!("{text}{}", self.operand(value))
             }
             ExprKind::Binary(op, left, right) => {
+                if matches!(left.ty, Type::Matrix(_, _, _))
+                    || matches!(right.ty, Type::Matrix(_, _, _))
+                {
+                    return emit_matrix_binary(*op, left, right, &self.expr(left), &self.expr(right));
+                }
                 if matches!(left.ty, Type::Vector(_, _)) || matches!(right.ty, Type::Vector(_, _)) {
                     return emit_vector_binary(*op, left, right, &self.expr(left), &self.expr(right));
                 }
@@ -1022,6 +1051,161 @@ fn emit_vector_binary(
     }
 }
 
+fn emit_matrix_binary(
+    op: Binary,
+    left: &Expr,
+    right: &Expr,
+    left_text: &str,
+    right_text: &str,
+) -> String {
+    match op {
+        Binary::Add | Binary::Sub => {
+            let Type::Matrix(item, rows, cols) = &left.ty else {
+                unreachable!("checked matrix addition");
+            };
+            let mut rendered_rows = Vec::new();
+            for row in 0..*rows {
+                let mut elements = Vec::new();
+                for col in 0..*cols {
+                    let element = if matches!(item.as_ref(), Type::I64) {
+                        let method = if matches!(op, Binary::Add) {
+                            "checked_add"
+                        } else {
+                            "checked_sub"
+                        };
+                        format!(
+                            "__cadlo_left[{row}][{col}].{method}(__cadlo_right[{row}][{col}]).expect(\"Cadlo I64 overflow\")"
+                        )
+                    } else if matches!(op, Binary::Add) {
+                        format!("__cadlo_left[{row}][{col}] + __cadlo_right[{row}][{col}]")
+                    } else {
+                        format!("__cadlo_left[{row}][{col}] - __cadlo_right[{row}][{col}]")
+                    };
+                    elements.push(element);
+                }
+                rendered_rows.push(format!("[{}]", elements.join(", ")));
+            }
+            format!(
+                "{{ let __cadlo_left = {left_text}; let __cadlo_right = {right_text}; [{}] }}",
+                rendered_rows.join(", ")
+            )
+        }
+        Binary::Mul
+            if matches!(left.ty, Type::Matrix(_, _, _))
+                && matches!(right.ty, Type::Matrix(_, _, _)) =>
+        {
+            let Type::Matrix(item, rows, inner) = &left.ty else {
+                unreachable!("checked matrix product");
+            };
+            let Type::Matrix(_, _, cols) = &right.ty else {
+                unreachable!("checked matrix product");
+            };
+            let mut rendered_rows = Vec::new();
+            for row in 0..*rows {
+                let mut elements = Vec::new();
+                for col in 0..*cols {
+                    elements.push(matrix_dot(
+                        item,
+                        *inner,
+                        &format!("__cadlo_left[{row}]"),
+                        &|k| format!("__cadlo_right[{k}][{col}]"),
+                    ));
+                }
+                rendered_rows.push(format!("[{}]", elements.join(", ")));
+            }
+            format!(
+                "{{ let __cadlo_left = {left_text}; let __cadlo_right = {right_text}; [{}] }}",
+                rendered_rows.join(", ")
+            )
+        }
+        Binary::Mul
+            if matches!(left.ty, Type::Matrix(_, _, _))
+                && matches!(right.ty, Type::Vector(_, _)) =>
+        {
+            let Type::Matrix(item, rows, cols) = &left.ty else {
+                unreachable!("checked matrix-vector product");
+            };
+            let mut elements = Vec::new();
+            for row in 0..*rows {
+                elements.push(matrix_dot(
+                    item,
+                    *cols,
+                    &format!("__cadlo_left[{row}]"),
+                    &|k| format!("__cadlo_right[{k}]"),
+                ));
+            }
+            format!(
+                "{{ let __cadlo_left = {left_text}; let __cadlo_right = {right_text}; [{}] }}",
+                elements.join(", ")
+            )
+        }
+        Binary::Mul | Binary::Div => {
+            let (matrix, matrix_text, scale_text, matrix_on_left) =
+                if matches!(left.ty, Type::Matrix(_, _, _)) {
+                    (left, left_text, right_text, true)
+                } else {
+                    (right, right_text, left_text, false)
+                };
+            let Type::Matrix(item, rows, cols) = &matrix.ty else {
+                unreachable!("checked matrix scaling");
+            };
+            let mut rendered_rows = Vec::new();
+            for row in 0..*rows {
+                let mut elements = Vec::new();
+                for col in 0..*cols {
+                    let element = match op {
+                        Binary::Mul if matches!(item.as_ref(), Type::I64) => {
+                            if matrix_on_left {
+                                format!(
+                                    "__cadlo_mat[{row}][{col}].checked_mul(__cadlo_scale).expect(\"Cadlo I64 overflow\")"
+                                )
+                            } else {
+                                format!(
+                                    "__cadlo_scale.checked_mul(__cadlo_mat[{row}][{col}]).expect(\"Cadlo I64 overflow\")"
+                                )
+                            }
+                        }
+                        Binary::Mul => format!("__cadlo_mat[{row}][{col}] * __cadlo_scale"),
+                        Binary::Div => format!("__cadlo_mat[{row}][{col}] / __cadlo_scale"),
+                        _ => unreachable!("checked matrix operator"),
+                    };
+                    elements.push(element);
+                }
+                rendered_rows.push(format!("[{}]", elements.join(", ")));
+            }
+            format!(
+                "{{ let __cadlo_mat = {matrix_text}; let __cadlo_scale = {scale_text}; [{}] }}",
+                rendered_rows.join(", ")
+            )
+        }
+        _ => unreachable!("checked matrix operator"),
+    }
+}
+
+fn matrix_dot(item: &Type, length: usize, row: &str, right: &dyn Fn(usize) -> String) -> String {
+    let mut terms = Vec::new();
+    for index in 0..length {
+        let product = match item {
+            Type::I64 => format!(
+                "{row}[{index}].checked_mul({}).expect(\"Cadlo I64 overflow\")",
+                right(index)
+            ),
+            _ => format!("{row}[{index}] * {}", right(index)),
+        };
+        terms.push(product);
+    }
+    terms
+        .into_iter()
+        .reduce(|left, right| {
+            if matches!(item, Type::I64) {
+                format!("({left}).checked_add({right}).expect(\"Cadlo I64 overflow\")")
+            } else {
+                format!("({left}) + ({right})")
+            }
+        })
+        .expect("checked non-empty matrix row")
+}
+
 fn vector_index(index: &str) -> String {
     format!("<usize as ::core::convert::TryFrom<i64>>::try_from({index}).ok().and_then(|index| index.checked_sub(1)).expect(\"Cadlo vector index out of bounds\")")
 }
@@ -1046,7 +1230,9 @@ fn type_has_fixed(program: &Program, ty: &Type) -> bool {
     match ty {
         Type::Fixed(_) => true,
         Type::Tuple(items) => items.iter().any(|item| type_has_fixed(program, item)),
-        Type::Vector(item, _) | Type::List(item) => type_has_fixed(program, item),
+        Type::Vector(item, _) | Type::Matrix(item, _, _) | Type::List(item) => {
+            type_has_fixed(program, item)
+        }
         Type::Record(index) => program.records()[*index]
             .fields
             .iter()

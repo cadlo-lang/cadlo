@@ -1,9 +1,30 @@
-fn state_space_step(A, b, x, u) {
+# Discrete state-space step: advance position and velocity by one 100 ms sample.
+# Acceleration stays constant during the sample.
+
+fn state_space_step(
+    A: Mat<F64, 2, 2>,
+    b: Vec<F64, 2>,
+    x: Vec<F64, 2>,
+    u: F64
+) -> Vec<F64, 2> {
     return A * x + b * u
 }
 
-A = [1.0 0.1; 0.0 1.0]
-b = [0.005, 0.1]
-x = [1.0, 0.5]
-next = state_space_step(A, b, x, 2.0)
-# Expected column vector: [1.06, 0.70]
+test "position and velocity after one sample" {
+    A = [1.0 0.1; 0.0 1.0]
+    b = [0.005, 0.1]
+    x = [1.0, 0.5]
+    next = state_space_step(A, b, x, 2.0)
+    assert next[1] ~= 1.06 within 1e-12
+    assert next[2] ~= 0.70 within 1e-12
+}
+
+test "matrix literal can break rows with newlines" {
+    A = [
+        1.0 0.1;
+        0.0 1.0
+    ]
+    next = A * [1.0, 0.5]
+    assert next[1] ~= 1.05 within 1e-12
+    assert next[2] ~= 0.50 within 1e-12
+}

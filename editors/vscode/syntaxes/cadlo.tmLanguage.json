@@ -40,7 +40,7 @@
       }
     },
     { "name": "keyword.control.cadlo", "match": "\\b(?:return|if|else|for|in|match|and|or|not)\\b" },
-    { "name": "keyword.other.cadlo", "match": "\\b(?:import|public|export|const|period|connect|every|state|initial|terminal|from|any|entry|during|exit|after|types|param|calibration|input|output|var)\\b" },
+    { "name": "keyword.other.cadlo", "match": "\\b(?:import|public|export|const|period|connect|to|every|state|initial|terminal|from|any|entry|during|exit|after|types|param|calibration|input|output|var)\\b" },
     { "name": "storage.type.cadlo", "match": "\\b(?:Bool|I64|I16|I32|F32|F64|Fixed|Duration|Instant|String|CsvTable|Vec|List|Real)\\b" },
     { "name": "constant.language.boolean.cadlo", "match": "\\b(?:true|false)\\b" },
     { "name": "constant.numeric.cadlo", "match": "\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?:\\s*(?:ns|us|ms|s))?\\b" },

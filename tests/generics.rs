@@ -30,8 +30,8 @@ fn one_pi_block_builds_as_f64_and_f32() {
     input error: {ty}
     output command: {ty}
     block pi = PI<Signal>(kp = 0.2, ki = 0.1)
-    connect error -> pi.error
-    connect pi.command -> command
+    connect error to pi.error
+    connect pi.command to command
 }}
 export Controller every 1 s
 "

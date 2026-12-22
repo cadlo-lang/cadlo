@@ -37,7 +37,11 @@ pub enum Value {
     I64(i64),
     F32(f32),
     F64(f64),
-    Fixed { raw: i64, bits: u8, frac: u8 },
+    Fixed {
+        raw: i64,
+        bits: u8,
+        frac: u8,
+    },
     Duration(i64),
     Instant(i64),
     String(String),
@@ -45,6 +49,11 @@ pub enum Value {
     Record(Vec<Value>),
     Tuple(Vec<Value>),
     Vector(Vec<Value>),
+    Matrix {
+        rows: usize,
+        cols: usize,
+        items: Vec<Value>,
+    },
     List(Vec<Value>),
     Variant(usize, usize, Vec<Value>),
 }
@@ -175,6 +184,15 @@ impl Program {
             }
             (Value::Vector(items), Type::Vector(item, size)) => {
                 items.len() == *size && items.iter().all(|value| self.value_matches(value, item))
+            }
+            (
+                Value::Matrix { rows, cols, items },
+                Type::Matrix(item, expected_rows, expected_cols),
+            ) => {
+                *rows == *expected_rows
+                    && *cols == *expected_cols
+                    && items.len() == rows * cols
+                    && items.iter().all(|value| self.value_matches(value, item))
             }
             (Value::Record(items), Type::Record(record)) => {
                 self.values_match(items, self.records[*record].fields.iter().map(|(_, ty)| ty))
@@ -378,16 +396,41 @@ impl Program {
                     .map(|item| self.evaluate_expr(item, locals))
                     .collect(),
             ),
-            ExprKind::Index(base, index) => {
-                let (Value::Vector(items) | Value::List(items)) = self.evaluate_expr(base, locals)
-                else {
-                    unreachable!("checked collection");
+            ExprKind::Matrix(items) => {
+                let Type::Matrix(_, rows, cols) = expr.ty else {
+                    unreachable!("checked matrix");
                 };
+                Value::Matrix {
+                    rows,
+                    cols,
+                    items: items
+                        .iter()
+                        .map(|item| self.evaluate_expr(item, locals))
+                        .collect(),
+                }
+            }
+            ExprKind::Index(base, index) => {
+                let base = self.evaluate_expr(base, locals);
                 let index = vector_index(self.evaluate_expr(index, locals).integer());
-                items
-                    .into_iter()
-                    .nth(index)
-                    .expect("Cadlo vector index out of bounds")
+                match base {
+                    Value::Vector(items) | Value::List(items) => items
+                        .into_iter()
+                        .nth(index)
+                        .expect("Cadlo vector index out of bounds"),
+                    Value::Matrix { cols, items, .. } => {
+                        let start = index
+                            .checked_mul(cols)
+                            .expect("Cadlo matrix index out of bounds");
+                        let end = start + cols;
+                        Value::Vector(
+                            items
+                                .get(start..end)
+                                .expect("Cadlo matrix index out of bounds")
+                                .to_vec(),
+                        )
+                    }
+                    _ => unreachable!("checked collection"),
+                }
             }
             ExprKind::SetIndex(base, item, index) => {
                 let Value::Vector(mut items) = self.evaluate_expr(base, locals) else {
@@ -560,6 +603,9 @@ fn vector_index(index: i64) -> usize {
 }
 
 fn binary(op: Binary, left: Value, right: Value) -> Value {
+    if matches!(left, Value::Matrix { .. }) || matches!(right, Value::Matrix { .. }) {
+        return matrix_binary(op, left, right);
+    }
     if matches!(left, Value::Vector(_)) || matches!(right, Value::Vector(_)) {
         return vector_binary(op, left, right);
     }
@@ -763,6 +809,112 @@ fn evaluate_host(operation: Host, mut arguments: impl Iterator<Item = Value>) ->
         Host::Concat => Value::String(host_runtime::concat(argument().text(), argument().text())),
         Host::PrintLine => Value::Bool(host_runtime::print_line(argument().text())),
         Host::ErrorLine => Value::Bool(host_runtime::error_line(argument().text())),
+    }
+}
+
+fn matrix_binary(op: Binary, left: Value, right: Value) -> Value {
+    match (op, left, right) {
+        (
+            Binary::Add | Binary::Sub,
+            Value::Matrix {
+                rows,
+                cols,
+                items: left,
+            },
+            Value::Matrix { items: right, .. },
+        ) => Value::Matrix {
+            rows,
+            cols,
+            items: left
+                .into_iter()
+                .zip(right)
+                .map(|(left, right)| binary(op, left, right))
+                .collect(),
+        },
+        (
+            Binary::Mul,
+            Value::Matrix {
+                rows,
+                cols: inner,
+                items: left,
+            },
+            Value::Matrix {
+                cols, items: right, ..
+            },
+        ) => {
+            let mut items = Vec::with_capacity(rows * cols);
+            for row in 0..rows {
+                for col in 0..cols {
+                    let mut total =
+                        binary(Binary::Mul, left[row * inner].clone(), right[col].clone());
+                    for k in 1..inner {
+                        total = binary(
+                            Binary::Add,
+                            total,
+                            binary(
+                                Binary::Mul,
+                                left[row * inner + k].clone(),
+                                right[k * cols + col].clone(),
+                            ),
+                        );
+                    }
+                    items.push(total);
+                }
+            }
+            Value::Matrix { rows, cols, items }
+        }
+        (
+            Binary::Mul,
+            Value::Matrix {
+                rows,
+                cols,
+                items: matrix,
+            },
+            Value::Vector(vector),
+        ) => {
+            let mut items = Vec::with_capacity(rows);
+            for row in 0..rows {
+                let mut total = binary(Binary::Mul, matrix[row * cols].clone(), vector[0].clone());
+                for col in 1..cols {
+                    total = binary(
+                        Binary::Add,
+                        total,
+                        binary(
+                            Binary::Mul,
+                            matrix[row * cols + col].clone(),
+                            vector[col].clone(),
+                        ),
+                    );
+                }
+                items.push(total);
+            }
+            Value::Vector(items)
+        }
+        (Binary::Mul, Value::Matrix { rows, cols, items }, scale) => Value::Matrix {
+            rows,
+            cols,
+            items: items
+                .into_iter()
+                .map(|item| binary(Binary::Mul, item, scale.clone()))
+                .collect(),
+        },
+        (Binary::Mul, scale, Value::Matrix { rows, cols, items }) => Value::Matrix {
+            rows,
+            cols,
+            items: items
+                .into_iter()
+                .map(|item| binary(Binary::Mul, scale.clone(), item))
+                .collect(),
+        },
+        (Binary::Div, Value::Matrix { rows, cols, items }, scale) => Value::Matrix {
+            rows,
+            cols,
+            items: items
+                .into_iter()
+                .map(|item| binary(Binary::Div, item, scale.clone()))
+                .collect(),
+        },
+        _ => unreachable!("checked matrix operation"),
     }
 }
 

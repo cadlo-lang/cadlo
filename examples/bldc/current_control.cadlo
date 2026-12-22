@@ -777,16 +777,16 @@ test "drive starts a free shaft and holds 600 rpm" {
     block reset = Blocks.Constant(value = false)
     block target = Blocks.Constant(value = 600.0)
 
-    connect plant.hall_code -> drive.hall_code
-    connect start.y -> drive.start
-    connect reset.y -> drive.reset
-    connect plant.currents_valid -> drive.currents_valid
-    connect plant.i_a -> drive.i_a
-    connect plant.i_b -> drive.i_b
-    connect target.y -> drive.target_rpm
-    connect drive.enabled -> plant.enabled
-    connect drive.v_alpha -> plant.v_alpha
-    connect drive.v_beta -> plant.v_beta
+    connect plant.hall_code to drive.hall_code
+    connect start.y to drive.start
+    connect reset.y to drive.reset
+    connect plant.currents_valid to drive.currents_valid
+    connect plant.i_a to drive.i_a
+    connect plant.i_b to drive.i_b
+    connect target.y to drive.target_rpm
+    connect drive.enabled to plant.enabled
+    connect drive.v_alpha to plant.v_alpha
+    connect drive.v_beta to plant.v_beta
 
     run every 100 us for 2500 ms
 

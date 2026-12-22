@@ -63,9 +63,9 @@ test "thermal closed loop follows the first samples and settles" {
     block plant = HeaterPlant()
     block setpoint = Blocks.Constant(value = 30.0)
 
-    connect plant.temperature_c -> controller.temperature_c
-    connect setpoint.y -> controller.setpoint_c
-    connect controller.heater -> plant.heater
+    connect plant.temperature_c to controller.temperature_c
+    connect setpoint.y to controller.setpoint_c
+    connect controller.heater to plant.heater
 
     run every 1 s for 60 s
 
