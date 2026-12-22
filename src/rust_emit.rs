@@ -856,7 +856,7 @@ fn emit_binary_math(
             let method = operation.name();
             match left.ty {
                 Type::I64 => format!("::core::primitive::i64::{method}({left_text}, {right_text})"),
-                Type::F32 => format!("::core::primitive::f32::{method}({left_text}, {right_text})"),
+                Type::F32 => nan_propagating("f32", method, left_text, right_text),
                 Type::Fixed(format) => format!(
                     "({{ let __cadlo_left = {left_text}; let __cadlo_right = {right_text}; if __cadlo_left {cmp} __cadlo_right {{ __cadlo_left }} else {{ __cadlo_right }} }}) as {}",
                     format.rust_ty(),
@@ -866,10 +866,18 @@ fn emit_binary_math(
                         ">="
                     }
                 ),
-                _ => format!("::core::primitive::f64::{method}({left_text}, {right_text})"),
+                _ => nan_propagating("f64", method, left_text, right_text),
             }
         }
     }
+}
+
+/// `min` or `max` of two floats that returns a NaN operand instead of the other number, as the
+/// interpreter does.
+fn nan_propagating(primitive: &str, method: &str, left: &str, right: &str) -> String {
+    format!(
+        "({{ let __cadlo_left: {primitive} = {left}; let __cadlo_right: {primitive} = {right}; if __cadlo_left.is_nan() {{ __cadlo_left }} else if __cadlo_right.is_nan() {{ __cadlo_right }} else {{ __cadlo_left.{method}(__cadlo_right) }} }})"
+    )
 }
 
 fn emit_reduce(operation: Reduce, value: &Expr, value_text: &str) -> String {
@@ -885,7 +893,8 @@ fn emit_reduce(operation: Reduce, value: &Expr, value_text: &str) -> String {
                 " __cadlo_acc = ::core::primitive::i64::{method}(__cadlo_acc, __cadlo_vec[{index}]);"
             )),
             Type::F32 => body.push_str(&format!(
-                " __cadlo_acc = ::core::primitive::f32::{method}(__cadlo_acc, __cadlo_vec[{index}]);"
+                " __cadlo_acc = {};",
+                nan_propagating("f32", method, "__cadlo_acc", &format!("__cadlo_vec[{index}]"))
             )),
             Type::Fixed(_) => {
                 let cmp = if matches!(operation, Reduce::Min) { "<=" } else { ">=" };
@@ -894,7 +903,8 @@ fn emit_reduce(operation: Reduce, value: &Expr, value_text: &str) -> String {
                 ));
             }
             _ => body.push_str(&format!(
-                " __cadlo_acc = ::core::primitive::f64::{method}(__cadlo_acc, __cadlo_vec[{index}]);"
+                " __cadlo_acc = {};",
+                nan_propagating("f64", method, "__cadlo_acc", &format!("__cadlo_vec[{index}]"))
             )),
         }
     }
