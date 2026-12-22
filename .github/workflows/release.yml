@@ -1,8 +1,10 @@
-name: Cadlo release packages
+name: Cadlo CI and release packages
 
-# Runs only for a release tag or by hand: automatic CI is off in private repositories.
 on:
+  pull_request:
+    branches: [main]
   push:
+    branches: [main]
     tags: ['v[0-9]*']
   workflow_dispatch:
 
@@ -11,7 +13,10 @@ permissions:
 
 jobs:
   package:
+    name: Test and package (${{ matrix.platform }})
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-latest
@@ -25,6 +30,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo +stable fmt --all -- --check
       - name: Test
         run: cargo +stable test --locked
       - name: Build
@@ -56,9 +66,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $cadlo test examples/closed-loop/thermal.cadlo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $cadlo test examples/closed-loop/thermal.cadlo --native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $cadlo run examples/closed-loop/thermal.cadlo > thermal.csv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-Content -LiteralPath thermal.csv).Count -ne 61) { throw 'Unexpected thermal trace length.' }
+          & $cadlo diagram examples/closed-loop/ThermalController.cadlo --output thermal-controller.svg
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath thermal-controller.svg)) { throw 'The packaged diagram command failed.' }
+          & $cadlo plot thermal.csv --output thermal.svg
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath thermal.svg)) { throw 'The packaged plot command failed.' }
+          & $cadlo test examples/bldc/current_control.cadlo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $cadlo emit-rust examples/closed-loop/ThermalController.cadlo --output thermal.rs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath thermal.rs)) { throw 'The Rust output is missing.' }
@@ -71,13 +89,54 @@ jobs:
             target/distribution/*.sha256
           if-no-files-found: error
 
+  extension:
+    name: Check and package VS Code extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Check sources
+        working-directory: editors/vscode
+        run: |
+          node --check extension.js
+          node -e "for (const file of ['package.json', 'language-configuration.json', 'syntaxes/cadlo.tmLanguage.json']) JSON.parse(require('fs').readFileSync(file, 'utf8'))"
+      - name: Package extension
+        working-directory: editors/vscode
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $compiler = (Select-String -Path ../../Cargo.toml -Pattern '^version = "([^"]+)"$').Matches.Groups[1].Value
+          if ($version -cne $compiler) { throw 'Extension and compiler versions differ.' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Extension version does not match the release tag.' }
+          $distribution = New-Item -ItemType Directory -Force -Path ../../target/distribution
+          $vsix = Join-Path $distribution.FullName "cadlo-$version.vsix"
+          npx --yes @vscode/vsce@3.7.1 package --no-dependencies --out $vsix
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $vsix)) { throw 'The VS Code extension package failed.' }
+          $hash = (Get-FileHash -LiteralPath $vsix -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $vsix)" | Set-Content -LiteralPath "$vsix.sha256" -Encoding ASCII
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cadlo-vscode
+          path: |
+            target/distribution/*.vsix
+            target/distribution/*.vsix.sha256
+          if-no-files-found: error
+
   draft-release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: package
+    needs: [package, extension]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: cadlo-*
@@ -94,6 +153,8 @@ jobs:
               exit 1
             fi
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          elif [ -f "docs/releases/${GITHUB_REF_NAME#v}.md" ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --title "Cadlo ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
           else
             gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --draft --generate-notes
           fi

@@ -37,7 +37,9 @@ try {
     Copy-Item -LiteralPath $executable -Destination $packagedExecutable
     Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination $files
     Copy-Item -LiteralPath (Join-Path $repository 'docs/getting-started.md') -Destination (Join-Path $files 'GETTING-STARTED.md')
-    Copy-Item -LiteralPath (Join-Path $repository 'examples/closed-loop') -Destination (Join-Path $files 'examples') -Recurse
+    foreach ($example in Get-ChildItem -LiteralPath (Join-Path $repository 'examples') -Directory) {
+        Copy-Item -LiteralPath $example.FullName -Destination (Join-Path $files 'examples') -Recurse
+    }
 
     if ($Platform -eq 'windows-x64') {
         $archive = Join-Path $distribution "$bundle.zip"
