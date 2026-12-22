@@ -146,6 +146,7 @@ fn check_one(path: &Path, located: &LocatedTest) -> Result<(), String> {
         TestKind::Function => {
             let mut project = Project::load(path)?;
             inject_function_test(&mut project, &located.test)?;
+            drop_ambiguous_root_exports(&mut project);
             crate::generics::specialize(&mut project).map_err(|error| project.render(error))?;
             crate::ir::check(&mut project, false, None).map_err(|error| project.render(error))?;
             Ok(())
@@ -228,6 +229,26 @@ fn test_kind(test: &Test) -> Result<TestKind, String> {
             ));
         }
         Ok(TestKind::Function)
+    }
+}
+
+/// A function test can call the `init` and `step` that the file's one exported block lowers to. When
+/// the file exports several blocks there is no one of them to lower: checking the test with those
+/// exports in place would ask for a block to serve (and would ignore `--block`, which selects the
+/// block for `check` and `host`, not for a test), so the test is checked without them.
+fn drop_ambiguous_root_exports(project: &mut Project) {
+    let source = &mut project.sources[0].ast;
+    let count = source.root.exports.len()
+        + source
+            .modules
+            .iter()
+            .map(|module| module.scope.exports.len())
+            .sum::<usize>();
+    if count > 1 {
+        source.root.exports.clear();
+        for module in &mut source.modules {
+            module.scope.exports.clear();
+        }
     }
 }
 
@@ -325,6 +346,7 @@ fn run_function_test(
 ) -> Result<TestOutcome, String> {
     let mut project = Project::load(path)?;
     inject_function_test(&mut project, &located.test)?;
+    drop_ambiguous_root_exports(&mut project);
     let mut program =
         crate::ir::check(&mut project, false, None).map_err(|error| project.render(error))?;
     if !calibration.is_empty() {
@@ -986,6 +1008,7 @@ pub fn emit_native(
         TestKind::Function => {
             let mut project = Project::load(path)?;
             inject_function_test(&mut project, &located.test)?;
+            drop_ambiguous_root_exports(&mut project);
             let mut program = crate::ir::check(&mut project, false, None)
                 .map_err(|error| project.render(error))?;
             program.attach_calibration();
