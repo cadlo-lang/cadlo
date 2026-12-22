@@ -32,6 +32,7 @@ The numerical notation follows Julia and MATLAB, because that is where the famil
 | Construct | Spelling |
 | --- | --- |
 | Function | `fn step(x: F64) -> F64 { ... }` |
+| Power | `x ^ 2`: an integer literal exponent from 1 to 16, written out as repeated `*`, so units, fixed-point widths and both backends follow the `*` rules and no math library is called. Binds tighter than `*` and unary minus (`-x ^ 2` is `-(x ^ 2)`); it does not chain. `**` is rejected with a hint. |
 | Conditional value | `if x > limit { limit } else { x }`; both branches are required and have one type (a number literal adopts the other branch's type). `else if` chains work. |
 | Comment | `// to the end of the line`. `#` comments are still read; `cadlo fmt --migrate` rewrites them to `//`, and `connect a -> b` to `connect a to b`. |
 | Type annotation | `x: F64` |
