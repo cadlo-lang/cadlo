@@ -1165,6 +1165,22 @@ fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>) -> Option<TypeRef> {
         ExprKind::Call(name, _) if matches!(name.text.as_str(), "F32" | "F64" | "I64") => {
             Some(named(&name.text, expr.span))
         }
+        // Calls whose result has the type of their arguments, as `Math.clamp(x, lo, hi)` does.
+        // A call already specialized is named `clamp_F64`.
+        ExprKind::Call(name, arguments)
+            if matches!(
+                name.text
+                    .rsplit('.')
+                    .next()
+                    .and_then(|member| member.split('_').next())
+                    .unwrap_or(""),
+                "clamp" | "min" | "max" | "abs" | "sqrt" | "sin" | "cos" | "floor" | "atan2"
+            ) =>
+        {
+            arguments
+                .iter()
+                .find_map(|(_, argument)| infer_expr(argument, env))
+        }
         ExprKind::Convert(ty, _) => Some(ty.clone()),
         _ => None,
     }

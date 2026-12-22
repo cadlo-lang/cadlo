@@ -184,3 +184,28 @@ fn failure(command: &mut Command) -> String {
     assert!(!output.status.success());
     String::from_utf8(output.stderr).unwrap()
 }
+
+#[test]
+fn a_local_assigned_from_a_math_call_keeps_its_type_for_later_inference() {
+    // `command` is a local whose type comes from `Math.clamp`, and the second `clamp` has only
+    // that local and named constants to infer its type argument from.
+    let scratch = Scratch::new();
+    let path = scratch.write(
+        "locals.cadlo",
+        "import std.Math\n\
+         const KT = 0.06\n\
+         const LIMIT = 20.0\n\
+         block def B {\n\
+             input speed: F64\n\
+             output y: F64\n\
+             step {\n\
+                 unlimited = 2.0 * speed\n\
+                 command = Math.clamp(unlimited, -1.2, 1.2)\n\
+                 reference = Math.clamp(command / KT, -LIMIT, LIMIT)\n\
+                 y = reference\n\
+             }\n\
+         }\n\
+         export block b: B every 1 ms\n",
+    );
+    success(cadlo().arg("check").arg(&path).arg("--controller"));
+}
