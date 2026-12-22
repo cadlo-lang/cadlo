@@ -32,6 +32,58 @@ fn a_composite_diagram_shows_the_derived_execution_order() {
 }
 
 #[test]
+fn connections_to_different_block_inputs_end_at_different_ports() {
+    let scratch = Scratch::new();
+    let path = scratch.write("hotend.cadlo", HOTEND);
+    let svg = cadlo::Program::diagram(&path, None)
+        .unwrap()
+        .views
+        .remove(0)
+        .svg;
+    let endpoint = |index| {
+        let edge_id = format!("data-id=\"connect:HotendController.{index}\"");
+        let (_, group) = svg.split_once(&edge_id).unwrap();
+        let (_, path) = group.split_once("d=\"").unwrap();
+        let (coordinates, _) = path.split_once('"').unwrap();
+        coordinates.rsplit('L').next().unwrap()
+    };
+    assert!(svg.contains(">a</text>"));
+    assert!(svg.contains(">b</text>"));
+    assert_ne!(endpoint(0), endpoint(1));
+}
+
+#[test]
+fn a_feedback_loop_with_fanout_draws_every_connection() {
+    let scratch = Scratch::new();
+    let path = scratch.write(
+        "feedback.cadlo",
+        r#"import std.Blocks
+block Feedback {
+    output y: F64
+    block delay = Blocks.UnitDelay(initial = 0.0)
+    block gain = Blocks.Gain(k = 1.0)
+    connect delay.y -> gain.u
+    connect gain.y -> delay.u
+    connect delay.y -> y
+}
+export Feedback every 10 ms
+"#,
+    );
+    let document = cadlo::Program::diagram(&path, None).unwrap();
+    let svg = document.svg().unwrap();
+    for index in 0..3 {
+        let edge_id = format!("data-id=\"connect:Feedback.{index}\"");
+        let (_, edge) = svg.split_once(&edge_id).unwrap();
+        assert!(edge.split_once("</g>").unwrap().0.contains("<path d="));
+    }
+    assert!(svg.contains("has state"));
+    assert_eq!(
+        document.svg(),
+        cadlo::Program::diagram(&path, None).unwrap().svg()
+    );
+}
+
+#[test]
 fn a_state_diagram_shows_priorities_and_star_transitions() {
     let scratch = Scratch::new();
     let path = scratch.write("supervisor.cadlo", SUPERVISOR);

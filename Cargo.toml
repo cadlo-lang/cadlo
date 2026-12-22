@@ -11,6 +11,8 @@ publish = false
 
 [dependencies]
 csv = "1.4.0"
+elkrs = { git = "https://github.com/elan8/elkrs.git", rev = "84f95ae55688fe1e0d269d3a5080edf61b218c87" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 tempfile = "3.27"
 toml = { version = "0.8.23", default-features = false, features = ["parse"] }
