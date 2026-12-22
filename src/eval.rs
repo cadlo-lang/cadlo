@@ -814,12 +814,23 @@ fn min_max_value(left: Value, right: Value, take_min: bool) -> Value {
         } else {
             left.max(right)
         }),
-        (Value::F32(left), Value::F32(right)) => Value::F32(if take_min {
+        // A NaN operand is returned, never replaced by the other number: Rust's `min` and `max`
+        // would turn `max(nan, 0.0)` into 0.0 and hide a bad measurement behind a bound, where
+        // `Math.clamp` keeps it. The generated Rust does the same.
+        (Value::F32(left), Value::F32(right)) => Value::F32(if left.is_nan() {
+            left
+        } else if right.is_nan() {
+            right
+        } else if take_min {
             left.min(right)
         } else {
             left.max(right)
         }),
-        (Value::F64(left), Value::F64(right)) => Value::F64(if take_min {
+        (Value::F64(left), Value::F64(right)) => Value::F64(if left.is_nan() {
+            left
+        } else if right.is_nan() {
+            right
+        } else if take_min {
             left.min(right)
         } else {
             left.max(right)

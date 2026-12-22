@@ -139,6 +139,86 @@ fn foc_example_passes_in_both_backends() {
     assert_eq!(native.stdout, interpreted.stdout);
 }
 
+/// `min` and `max` return a NaN operand instead of the other number, as `Math.clamp` keeps a NaN:
+/// a bad measurement reaching `max(x, 0.0)` stays visible instead of becoming the bound.
+const NAN_PROPAGATION: &str = r#"fn nan32() -> F32 {
+    return sqrt32(-1.0)
+}
+
+fn sqrt32(x: F32) -> F32 {
+    return sqrt(x)
+}
+
+fn max32(a: F32, b: F32) -> F32 {
+    return max(a, b)
+}
+
+fn min32(a: F32, b: F32) -> F32 {
+    return min(a, b)
+}
+
+fn vector32(a: F32, b: F32, c: F32) -> Vec<F32, 3> {
+    return [a, b, c]
+}
+
+fn max_of32(values: Vec<F32, 3>) -> F32 {
+    return max(values)
+}
+
+fn min_of32(values: Vec<F32, 3>) -> F32 {
+    return min(values)
+}
+
+test "min and max return a NaN operand" {
+    nan = sqrt(-1.0)
+    assert not (max(nan, 0.0) == max(nan, 0.0))
+    assert not (max(0.0, nan) == max(0.0, nan))
+    assert not (min(nan, 0.0) == min(nan, 0.0))
+    assert not (min(0.0, nan) == min(0.0, nan))
+    assert max(2.0, 3.0) == 3.0
+    assert min(2.0, 3.0) == 2.0
+    assert max(-2.0, -3.0) == -2.0
+    assert min(-2.0, -3.0) == -3.0
+}
+
+test "single-precision min and max return a NaN operand" {
+    nan = nan32()
+    assert not (max32(nan, 0.0) == max32(nan, 0.0))
+    assert not (min32(0.0, nan) == min32(0.0, nan))
+    assert max32(2.0, 3.0) == 3.0
+    assert min32(2.0, 3.0) == 2.0
+}
+
+test "vector reductions return a NaN item" {
+    nan = sqrt(-1.0)
+    with_nan = [1.0, nan, 3.0]
+    assert not (max(with_nan) == max(with_nan))
+    assert not (min(with_nan) == min(with_nan))
+    ordinary = [1.0, 2.0, 3.0]
+    assert max(ordinary) == 3.0
+    assert min(ordinary) == 1.0
+    nan32_vector = vector32(nan32(), 1.0, 3.0)
+    assert not (max_of32(nan32_vector) == max_of32(nan32_vector))
+    assert not (min_of32(nan32_vector) == min_of32(nan32_vector))
+}
+"#;
+
+#[test]
+fn min_and_max_keep_a_nan_in_both_backends() {
+    let scratch = Scratch::new();
+    let path = scratch.write("nan.cadlo", NAN_PROPAGATION);
+    let interpreted = success(cadlo().arg("test").arg(&path));
+    let native = success(
+        cadlo()
+            .arg("test")
+            .arg(&path)
+            .args(["--native", "--offline"]),
+    );
+    assert_eq!(native.stdout, interpreted.stdout);
+    let report = String::from_utf8_lossy(&interpreted.stdout);
+    assert_eq!(report.matches("PASS").count(), 3, "{report}");
+}
+
 struct Scratch {
     path: PathBuf,
 }
