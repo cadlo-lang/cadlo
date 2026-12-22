@@ -35,7 +35,7 @@ Cadlo covers the algorithm and logic layer of firmware, starting with mechatroni
 
 ## Status
 
-Cadlo 0.2 is an early release. It runs on Linux x64 and Windows x64 and includes:
+Cadlo 0.3 is an early release. It runs on Linux x64 and Windows x64 and includes:
 
 - A type checker for the [controller subset](docs/controller-subset.md): fixed-size data, no allocation, no unbounded loops, and one periodic `init`/`step` contract.
 - Blocks with typed ports, `connect`, named states, a declared sample period, generic numeric types, fixed point, calibration and port ranges.
@@ -43,6 +43,7 @@ Cadlo 0.2 is an early release. It runs on Linux x64 and Windows x64 and includes
 - `cadlo test` for tests written in Cadlo, run in the interpreter or as generated Rust, with identical verdicts.
 - `std.Control` and `std.Blocks`, with saturation, PI, filters, rate limiting, and the standard stimulus and arithmetic blocks.
 - Closed-loop examples against discrete-time thermal, DC-motor and BLDC plants written in Cadlo.
+- `cadlo host`, a [controller protocol](docs/controller-protocol.md) that lets another program such as Run42 run a controller in a separate process, with typed inputs, outputs, parameters and units.
 - Syntax highlighting and interactive block and state diagrams for VS Code in [`editors/vscode`](editors/vscode), with native ELK layout for composite blocks.
 
 A C backend, embedded-compatible maths and code generation into real firmware are next. See the [roadmap](docs/roadmap.md). The language and its standard library can still change between 0.x releases.
@@ -84,7 +85,7 @@ Cadlo is useful on its own: unit tests and closed-loop tests against plants writ
 
 ## Design documents
 
-These documents describe the language in 0.2 and its future direction.
+These documents describe the language in 0.3 and its future direction.
 
 - [Language design](docs/language.md): blocks, composition, states, time, numeric types, contracts and testing.
 - [Controller subset v1](docs/controller-subset.md): the periodic controller contract that Cadlo checks.
