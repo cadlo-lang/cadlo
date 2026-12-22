@@ -2,6 +2,8 @@
 
 > **Roadmap** ([roadmap](roadmap.md#later-conditions-for-embedded-adoption)): the first public release ships VS Code syntax highlighting; the language server below follows later. The VS Code extension can already draw block and state diagrams from the checked source with `Cadlo: Show Diagram`.
 
+Composite block diagrams use elk-rs to lay out the checked signal graph, including the individual input and output ports and orthogonal connection paths. Cadlo renders the resulting geometry as SVG in Rust, together with the compiler's execution-order badges. The CLI and the editor share this renderer, and the JSON view preserves links from diagram elements to their source locations.
+
 Build a Language Server Protocol (LSP) server after the first compile-and-replay milestone. The editor, command line, and interpreter should share the same parser, resolver, and type checker. A diagnostic should describe the same error regardless of where the user sees it. [Language Server Protocol specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 ## What to build first
