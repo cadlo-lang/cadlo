@@ -2038,7 +2038,7 @@ impl Checker<'_> {
                             "E0213",
                             source.span,
                             format!(
-                                "matrix rows must have the same length, found {col_count} and {}",
+                                "matrix rows must have the same length, found {col_count} and {}; a `-` with a space on both sides is a subtraction, so write a negative entry as `-x` with no space after the sign",
                                 row.len()
                             ),
                         ));

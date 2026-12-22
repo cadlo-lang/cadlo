@@ -53,6 +53,67 @@ fn matrix_operations_match_in_both_backends() {
     assert_eq!(native.stdout, interpreted.stdout);
 }
 
+const NEGATIVE_ENTRIES: &str = r#"
+test "negative entries in either form" {
+    first_row = [1.0 -0.1; 0.0 1.0]
+    second_row = [1.0 0.1; -0.5 1.0]
+    first_column = [-2.0 1.0; -3.0 4.0]
+    commas = [1.0, -0.1; 0.0, 1.0]
+    lines = [
+        1.0, -0.1
+        -0.5, 1.0
+    ]
+    spaced_rows = [
+        1.0 -0.1
+        0.0  1.0
+    ]
+    a = 2.0
+    b = 3.0
+    from_names = [a -b; b a]
+    subtraction = [a - b, a -b + 1.0, a-b]
+    vector_with_minus = [a - b, b - a]
+    assert first_row[1][2] ~= -0.1 within 0.0
+    assert first_row[2][1] ~= 0.0 within 0.0
+    assert second_row[2][1] ~= -0.5 within 0.0
+    assert first_column[1][1] ~= -2.0 within 0.0
+    assert first_column[2][1] ~= -3.0 within 0.0
+    assert commas[1][2] ~= -0.1 within 0.0
+    assert lines[1][2] ~= -0.1 within 0.0
+    assert lines[2][1] ~= -0.5 within 0.0
+    assert spaced_rows[1][2] ~= -0.1 within 0.0
+    assert from_names[1][2] ~= -3.0 within 0.0
+    assert from_names[2][1] ~= 3.0 within 0.0
+    assert vector_with_minus[1] ~= -1.0 within 0.0
+    assert vector_with_minus[2] ~= 1.0 within 0.0
+}
+"#;
+
+#[test]
+fn negative_entries_and_the_comma_form_parse_and_match_in_both_backends() {
+    let scratch = Scratch::new();
+    let path = scratch.write("negative.cadlo", NEGATIVE_ENTRIES);
+    let interpreted = success(cadlo().arg("test").arg(&path));
+    let native = success(
+        cadlo()
+            .arg("test")
+            .arg(&path)
+            .args(["--native", "--offline"]),
+    );
+    assert_eq!(native.stdout, interpreted.stdout);
+    assert!(String::from_utf8_lossy(&interpreted.stdout).contains("PASS"));
+}
+
+#[test]
+fn a_subtraction_in_a_row_is_explained() {
+    let scratch = Scratch::new();
+    let path = scratch.write(
+        "subtraction.cadlo",
+        "fn f() -> Mat<F64, 2, 2> {\n    return [1.0 - 0.1; 0.0 1.0]\n}\n",
+    );
+    let message = failure(cadlo().arg("check").arg(&path));
+    assert!(message.contains("is a subtraction"), "{message}");
+}
+
 #[test]
 fn matrix_shape_errors_name_the_expected_length() {
     let scratch = Scratch::new();
