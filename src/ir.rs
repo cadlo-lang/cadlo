@@ -55,6 +55,8 @@ pub struct PortSignature {
     pub inputs: Vec<PortUnit>,
     pub outputs: Vec<PortUnit>,
     pub calibrations: Vec<PortUnit>,
+    /// The type arguments of a generic exported block, by parameter name: `Signal` is `F32`.
+    pub types: Vec<(String, String)>,
 }
 
 pub(crate) struct CalibrationRuntime {

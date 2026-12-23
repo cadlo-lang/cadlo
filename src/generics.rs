@@ -406,6 +406,12 @@ fn instantiate(block: &Block, args: &[TypeRef], name: &str) -> Result<Block, Dia
     }
     let mut block = block.clone();
     block.name.text = name.into();
+    block.type_bindings = block
+        .type_params
+        .iter()
+        .zip(args)
+        .map(|(param, arg)| (param.name.text.clone(), arg.text()))
+        .collect();
     block.type_params.clear();
     subst_block(&mut block, &map);
     Ok(block)

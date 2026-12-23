@@ -147,6 +147,9 @@ pub struct TypeParam {
 pub struct Block {
     pub name: Name,
     pub type_params: Vec<TypeParam>,
+    /// The type arguments a generic definition was specialized with, by parameter name and as
+    /// written (`Signal` and `Fixed<I32, 16>`); empty for a block that was never generic.
+    pub type_bindings: Vec<(String, String)>,
     pub params: Vec<Port>,
     pub calibrations: Vec<Port>,
     pub inputs: Vec<Port>,
@@ -1070,6 +1073,7 @@ impl<'a> Parser<'a> {
         let mut block = Block {
             name,
             type_params,
+            type_bindings: Vec::new(),
             params: Vec::new(),
             calibrations: Vec::new(),
             inputs: Vec::new(),
@@ -2528,4 +2532,33 @@ fn duration_ns(count: f64, unit: &str, span: Span) -> Parsed<i64> {
         ));
     }
     Ok(nanos as i64)
+}
+
+impl TypeRef {
+    /// The type as it is written in a source.
+    pub fn text(&self) -> String {
+        match self {
+            TypeRef::Named(name) => name.text.clone(),
+            TypeRef::Apply(name, args) => format!(
+                "{}<{}>",
+                name.text,
+                args.iter()
+                    .map(TypeRef::text)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            TypeRef::Tuple(items) => format!(
+                "({})",
+                items
+                    .iter()
+                    .map(TypeRef::text)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            TypeRef::Vector(item, length) => format!("Vec<{}, {length}>", item.text()),
+            TypeRef::Matrix(item, rows, cols) => format!("Mat<{}, {rows}, {cols}>", item.text()),
+            TypeRef::List(item) => format!("List<{}>", item.text()),
+            TypeRef::Fixed { word, frac, .. } => format!("Fixed<{}, {frac}>", word.text),
+        }
+    }
 }
