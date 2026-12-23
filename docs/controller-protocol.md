@@ -38,6 +38,7 @@ Allowed at any time. Returns the schema:
   "cadlo": "0.4.1",
   "controller": {
     "block": "controller",
+    "types": {"Signal": "F32"},
     "init": "init",
     "step": "step",
     "period_ns": 1000000000,
@@ -50,6 +51,7 @@ Allowed at any time. Returns the schema:
 ```
 
 - `block` is the name of the exported block usage that is being served (`controller` in `export block controller: Controller every 1 s`), so a host can check that it got the one it asked for. It is `null` for a controller written as functions.
+- `types` lists the type arguments the exported block was specialized with, by the name of its type parameter and as written in the source (`"Fixed<I32, 16>"`), after any binding from `Cadlo.toml` or `compare --types`. It is `{}` for a block that is not generic. A host can record it as the numeric configuration of a run. The field is additive: the protocol version stays `cadlo.controller/1`, and a host that does not read it is unaffected.
 - `period_ns` is the sample period declared with `export block controller: Block every <period>`, or `null`. A host must step the controller at this period; see `initialize`.
 - `inputs` and `outputs` list the block's ports in declaration order. `unit` is the unit written in the source as exponents of its unit names (`W/K` is `{"W": 1, "K": -1}`), or `null` when the port has none.
 - `parameters` are the block's `calibration` values: runtime-adjustable constants with a default.

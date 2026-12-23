@@ -204,6 +204,16 @@ impl ControllerHost {
             "cadlo": env!("CARGO_PKG_VERSION"),
             "controller": {
                 "block": signature.map(|ports| ports.block.as_str()),
+                "types": signature.map_or_else(
+                    || json!({}),
+                    |ports| Json::Object(
+                        ports
+                            .types
+                            .iter()
+                            .map(|(name, ty)| (name.clone(), json!(ty)))
+                            .collect()
+                    )
+                ),
                 "init": self.init_name,
                 "step": self.step_name,
                 "period_ns": self.program.period(),

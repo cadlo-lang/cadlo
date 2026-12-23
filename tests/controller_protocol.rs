@@ -663,3 +663,22 @@ fn an_export_binds_type_arguments_and_parameters_and_is_named_by_its_usage() {
         host.close();
     }
 }
+
+#[test]
+fn describe_reports_the_type_arguments_of_a_generic_export() {
+    let scratch = Scratch::new();
+    let source = "block def Gain<T: Real = F64, A: Real = F64> {\n    param k: T = 2.0\n    input u: T\n    output y: T\n    step { y = k * u }\n}\nexport block narrow: Gain<F32> every 10 ms\nexport block plain: Gain every 10 ms\nblock def Fixed32 {\n    input u: F64\n    output y: F64\n    step { y = u }\n}\nexport block fixed32: Fixed32 every 10 ms\n";
+    let path = scratch.write("types.cadlo", source);
+    let mut host = Host::start_with(&path, &["--block", "narrow"]);
+    let controller = host.ok("describe", json!({}))["controller"].clone();
+    assert_eq!(controller["types"], json!({ "T": "F32", "A": "F64" }));
+    host.close();
+    let mut host = Host::start_with(&path, &["--block", "plain"]);
+    let controller = host.ok("describe", json!({}))["controller"].clone();
+    assert_eq!(controller["types"], json!({ "T": "F64", "A": "F64" }));
+    host.close();
+    let mut host = Host::start_with(&path, &["--block", "fixed32"]);
+    let controller = host.ok("describe", json!({}))["controller"].clone();
+    assert_eq!(controller["types"], json!({}));
+    host.close();
+}
