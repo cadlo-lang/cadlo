@@ -1,19 +1,35 @@
-fn pi_step(integral, error, dt, kp, ki, limit) {
+import std.Math
+
+fn pi_step(integral: F64, error: F64, dt: F64, kp: F64, ki: F64, limit: F64) -> (F64, F64) {
     proportional = kp * error
     candidate = integral + ki * dt * error
     proposed = proportional + candidate
 
-    pushes_high = proposed > limit && error > 0.0
-    pushes_low = proposed < -limit && error < 0.0
-    if pushes_high || pushes_low {
+    pushes_high = proposed > limit and error > 0.0
+    pushes_low = proposed < -limit and error < 0.0
+    if pushes_high or pushes_low {
         candidate = integral
     }
 
-    output = clamp(proportional + candidate, -limit, limit)
-    return candidate, output
+    output = Math.clamp(proportional + candidate, -limit, limit)
+    return (candidate, output)
 }
 
-# Results are (next integral, output).
-nominal = pi_step(0.0, 0.5, 0.01, 2.0, 8.0, 2.0)   # (0.04, 1.04)
-held = pi_step(0.25, 1.0, 0.1, 2.0, 8.0, 1.0)      # (0.25, 1.00)
-unwind = pi_step(2.0, -0.25, 0.1, 2.0, 8.0, 1.0)    # (1.80, 1.00)
+// Results are (next integral, output).
+test "the integral advances inside the limit" {
+    integral, output = pi_step(0.0, 0.5, 0.01, 2.0, 8.0, 2.0)
+    assert integral ~= 0.04 within 1e-12
+    assert output ~= 1.04 within 1e-12
+}
+
+test "the integral is held when the output saturates and the error pushes farther" {
+    integral, output = pi_step(0.25, 1.0, 0.1, 2.0, 8.0, 1.0)
+    assert integral ~= 0.25 within 1e-12
+    assert output ~= 1.0 within 1e-12
+}
+
+test "the integral unwinds when the error pulls back" {
+    integral, output = pi_step(2.0, -0.25, 0.1, 2.0, 8.0, 1.0)
+    assert integral ~= 1.8 within 1e-12
+    assert output ~= 1.0 within 1e-12
+}

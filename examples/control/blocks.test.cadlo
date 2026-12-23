@@ -2,7 +2,7 @@ import std.Control
 
 const TOLERANCE = 1e-12
 
-# Reference samples come from direct evaluation of the documented difference equations.
+// Reference samples come from direct evaluation of the documented difference equations.
 test "standard control functions match analytic samples" {
     raw = [-2.0, 0.0, 2.0]
     saturated = [-1.0, 0.0, 1.0]
@@ -22,7 +22,7 @@ test "standard control functions match analytic samples" {
         assert output ~= clamp_output[i] within TOLERANCE
     }
 
-    # Held integration applies the output of the held integral, not of the rejected candidate.
+    // Held integration applies the output of the held integral, not of the rejected candidate.
     held_integral, held_output = Control.pi_clamp(config, 0.15, 0.4)
     assert held_integral ~= 0.15 within TOLERANCE
     assert held_output ~= 0.95 within TOLERANCE

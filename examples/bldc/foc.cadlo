@@ -1,8 +1,8 @@
 import std.Math
 
-# Field-oriented current step modeled on the Run42 BLDC controller:
-# three-phase currents, amplitude-invariant Park, d/q PI with decoupling,
-# inverse Park, and common-mode duty conversion.
+// Field-oriented current step modeled on the Run42 BLDC controller:
+// three-phase currents, amplitude-invariant Park, d/q PI with decoupling,
+// inverse Park, and common-mode duty conversion.
 
 const DT = 0.0001
 const R = 0.3
@@ -131,7 +131,7 @@ test "zero voltage produces centred half duties" {
 
 test "common-mode centering uses the voltage extremes" {
     duty = duties([3.0, -1.0, 0.0])
-    # min = -1, max = 3, common = -1, centred = [2, -2, -1]
+    // min = -1, max = 3, common = -1, centred = [2, -2, -1]
     expected1 = 0.5 + 2.0 / 24.0
     expected2 = 0.5 - 2.0 / 24.0
     expected3 = 0.5 - 1.0 / 24.0

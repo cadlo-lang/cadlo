@@ -22,8 +22,8 @@ fn motor_controller(integral: F64, speed_rpm: F64) -> (F64, F64) {
     return Control.pi_clamp(config, integral, SETPOINT - speed_rpm)
 }
 
-# First-order DC motor model. The 0.25 coefficient is the 100 ms step of a
-# plant whose continuous rate is 2.5 per second.
+// First-order DC motor model. The 0.25 coefficient is the 100 ms step of a
+// plant whose continuous rate is 2.5 per second.
 fn plant_step(speed_rpm: F64, voltage_fraction: F64) -> F64 {
     dt = Time.seconds(PERIOD)
     return speed_rpm + (dt / 0.1) * 0.25 * (100.0 * voltage_fraction - speed_rpm)

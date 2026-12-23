@@ -143,6 +143,27 @@ fn state_space_example_passes_in_both_backends() {
     assert_eq!(native.stdout, interpreted.stdout);
 }
 
+#[test]
+fn pi_step_example_passes_in_both_backends() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/numerical-comparison/cadlo/pi_step.cadlo");
+    success(cadlo().arg("check").arg(&path));
+    let interpreted = success(cadlo().arg("test").arg(&path));
+    assert_eq!(
+        String::from_utf8_lossy(&interpreted.stdout)
+            .matches("PASS")
+            .count(),
+        3
+    );
+    let native = success(
+        cadlo()
+            .arg("test")
+            .arg(&path)
+            .args(["--native", "--offline"]),
+    );
+    assert_eq!(native.stdout, interpreted.stdout);
+}
+
 struct Scratch {
     path: PathBuf,
 }

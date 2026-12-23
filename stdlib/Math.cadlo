@@ -3,8 +3,8 @@ module Math {
 
     const PI = 3.141592653589793
 
-    # Clamp to an inclusive interval. The caller supplies lower <= upper.
-    # Preserve the input if neither comparison is true, including NaN and signed zero.
+    // Clamp to an inclusive interval. The caller supplies lower <= upper.
+    // Preserve the input if neither comparison is true, including NaN and signed zero.
     fn clamp<T: Real>(value: T, lower: T, upper: T) -> T {
         if value < lower {
             return lower

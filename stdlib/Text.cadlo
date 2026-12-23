@@ -22,7 +22,7 @@ module Text {
         return __host_format_integer(value)
     }
 
-    # Returns owned text. This operation can grow a heap buffer.
+    // Returns owned text. This operation can grow a heap buffer.
     fn concat(left: String, right: String) -> String {
         return __host_concat(left, right)
     }

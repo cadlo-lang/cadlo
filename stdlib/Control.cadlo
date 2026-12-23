@@ -27,8 +27,8 @@ module Control {
         return Math.clamp(value, lower, upper)
     }
 
-    # The applied output always uses the integral that is kept, so the returned
-    # state and output agree when integration is held.
+    // The applied output always uses the integral that is kept, so the returned
+    // state and output agree when integration is held.
     fn clamp_integral(integral: F64, increment: F64, base: F64, lower: F64, upper: F64) -> (F64, F64) {
         candidate = integral + increment
         requested = base + candidate

@@ -1,5 +1,5 @@
-# Discrete state-space step: advance position and velocity by one 100 ms sample.
-# Acceleration stays constant during the sample.
+// Discrete state-space step: advance position and velocity by one 100 ms sample.
+// Acceleration stays constant during the sample.
 
 fn state_space_step(
     A: Mat<F64, 2, 2>,
