@@ -35,11 +35,11 @@ export fn current_step(state: CurrentState, input: CurrentInput) -> CurrentOutpu
     kp = 2.0
     ki = 800.0
 
-    # Clarke transform for balanced three-wire phase currents.
+    // Clarke transform for balanced three-wire phase currents.
     i_alpha = input.i_a
     i_beta = (input.i_a + 2.0 * input.i_b) / sqrt(3.0)
 
-    # Park transform using the supplied electrical rotor angle.
+    // Park transform using the supplied electrical rotor angle.
     c = cos(input.angle_rad)
     s = sin(input.angle_rad)
     i_d = c * i_alpha + s * i_beta
@@ -52,7 +52,7 @@ export fn current_step(state: CurrentState, input: CurrentInput) -> CurrentOutpu
     v_d = kp * error_d + integral_d
     v_q = kp * error_q + integral_q
 
-    # Limit the vector as a whole; freeze both integrators when it saturates.
+    // Limit the vector as a whole; freeze both integrators when it saturates.
     magnitude = sqrt(v_d * v_d + v_q * v_q)
     saturated = magnitude > input.voltage_limit
     if saturated {
@@ -63,7 +63,7 @@ export fn current_step(state: CurrentState, input: CurrentInput) -> CurrentOutpu
         integral_q = state.integral_q
     }
 
-    # Inverse Park transform into the stationary inverter frame.
+    // Inverse Park transform into the stationary inverter frame.
     v_alpha = c * v_d - s * v_q
     v_beta = s * v_d + c * v_q
     return CurrentOutput(i_d, i_q, integral_d, integral_q, v_alpha, v_beta, saturated)
@@ -142,7 +142,7 @@ module Hall {
             return fault(state, DriveFault.InvalidHall)
         }
         if state.sector == 0 {
-            # A first sample provides a sector but no edge timestamp.
+            // A first sample provides a sector but no edge timestamp.
             return HallEstimate(update(state, sector = sector), 0.0, false)
         }
 
@@ -152,7 +152,7 @@ module Hall {
         if state.interval > 0 {
             elapsed = tick - state.last_edge
             remaining = elapsed - state.interval
-            # A legal new edge exactly on the deadline is usable. A later one is stale.
+            // A legal new edge exactly on the deadline is usable. A later one is stale.
             if remaining > state.interval || (remaining == state.interval && sector == state.sector) {
                 return fault(state, DriveFault.StaleHall)
             }
@@ -190,7 +190,7 @@ module Hall {
     }
 }
 
-# Keep the replay adapter's existing entry point and wire format.
+// Keep the replay adapter's existing entry point and wire format.
 export fn hall_step(state: HallState, tick: I64, code: I64, reset: Bool) -> HallEstimate {
     return Hall.step(state, Hall.Sample(tick = tick, code = code, reset = reset))
 }
@@ -300,7 +300,7 @@ fn measured_rpm(periods: EdgePeriods) -> F64 {
     if periods.count == 0 {
         return 0.0
     }
-    # 60 s/min divided by (4 pole pairs * 6 sectors * 100 us/tick).
+    // 60 s/min divided by (4 pole pairs * 6 sectors * 100 us/tick).
     return 25000.0 * F64(periods.count) / F64(periods.total)
 }
 
@@ -383,7 +383,7 @@ fn drive_advance(previous: DriveState, sample: DriveInput, clock: Time.Clock) ->
         }
         speed = update(speed, q_reference = applied_q)
         if hall.ready && rpm >= 150.0 {
-            # At handoff the speed error is zero and the PI inherits the current reference.
+            // At handoff the speed error is zero and the PI inherits the current reference.
             speed = update(speed, next_tick = clock.tick + SPEED_PERIOD_TICKS,
                            ramp_rpm = rpm, integral = applied_q)
             mode = DriveMode.Running
@@ -392,7 +392,7 @@ fn drive_advance(previous: DriveState, sample: DriveInput, clock: Time.Clock) ->
             return drive_fault(DriveFault.StartupTimeout)
         }
     } else if clock.tick >= old_speed.next_tick {
-        # This tick's current loop consumes the previously published reference.
+        // This tick's current loop consumes the previously published reference.
         speed = update_speed(old_speed, clock.tick, sample.target_rpm, rpm)
         updated = true
     }
@@ -720,8 +720,8 @@ fn hall_from_angle(angle: F64) -> I64 {
     }
 }
 
-# Discrete free-shaft PMSM used by the drive block test. Parameters match
-# FixedSpeedMotor. Outputs follow the stored currents, angle, and speed.
+// Discrete free-shaft PMSM used by the drive block test. Parameters match
+// FixedSpeedMotor. Outputs follow the stored currents, angle, and speed.
 block def FreeShaftPlant {
     input enabled: Bool
     input v_alpha: F64

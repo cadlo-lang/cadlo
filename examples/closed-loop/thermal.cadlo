@@ -17,8 +17,8 @@ fn init_loop() -> LoopState {
     return LoopState(ThermalController.init(), 20.0, 0)
 }
 
-# The plant is a first-order heater with a 20 C ambient temperature.
-# The 0.1 and 2.0 coefficients are per-second rates, scaled by the controller period.
+// The plant is a first-order heater with a 20 C ambient temperature.
+// The 0.1 and 2.0 coefficients are per-second rates, scaled by the controller period.
 fn plant_step(temperature_c: F64, heater: F64) -> F64 {
     dt = Time.seconds(ThermalController.PERIOD)
     return temperature_c + dt * (0.1 * (20.0 - temperature_c) + 2.0 * heater)
@@ -46,7 +46,7 @@ fn main(args: List<String>) -> I64 {
     return 0
 }
 
-# Outputs follow the stored temperature, so the closed loop with the controller is not algebraic.
+// Outputs follow the stored temperature, so the closed loop with the controller is not algebraic.
 block def HeaterPlant {
     input heater: F64
     output temperature_c: F64 = 20.0
@@ -69,7 +69,7 @@ test "thermal closed loop follows the first samples and settles" {
 
     run every 1 s for 60 s
 
-    # First three expected samples follow from the controller and plant equations.
+    // First three expected samples follow from the controller and plant equations.
     assert at 0 s: controller.heater ~= 1.0 within 1e-10
     assert at 0 s: plant.temperature_c ~= 22.0 within 1e-10
     assert at 1 s: controller.heater ~= 0.96 within 1e-10

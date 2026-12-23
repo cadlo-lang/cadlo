@@ -30,7 +30,7 @@ fn observe(previous: Metrics, current: F64, speed: F64) -> Metrics {
     scale = previous.scale
     squares = previous.scaled_squares
     if magnitude > scale {
-        # Scale the sum so even very large finite currents can be squared.
+        // Scale the sum so even very large finite currents can be squared.
         ratio = scale / magnitude
         squares = squares * ratio * ratio + 1.0
         scale = magnitude

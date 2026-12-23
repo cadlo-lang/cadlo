@@ -18,7 +18,7 @@ module Csv {
         return __host_csv_rows(table)
     }
 
-    # A missing heading returns 0. Successful indices start at 1.
+    // A missing heading returns 0. Successful indices start at 1.
     fn column(table: CsvTable, heading: String) -> I64 {
         return __host_csv_column(table, heading)
     }

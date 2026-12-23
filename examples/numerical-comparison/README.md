@@ -1,6 +1,6 @@
 # Cadlo, Julia, and MATLAB examples
 
-These are two numerical control algorithms written against identical inputs. The Cadlo state-space file is runnable with `cadlo test`. The PI file still illustrates proposed syntax. Julia and MATLAB each have a runnable driver with assertions.
+These are two numerical control algorithms written against identical inputs. Both Cadlo files are runnable with `cadlo test`, with their cases as `test` blocks. Julia and MATLAB each have a runnable driver with assertions.
 
 | Algorithm | Cadlo | Julia | MATLAB |
 | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ Take the previous integral, calculate the proportional term and a candidate inte
 | Saturation, error pushes farther toward the limit | 0.25 | 1.00 |
 | Saturation, reversed error pulls toward the allowed range | 1.80 | 1.00 |
 
-Cadlo and Julia return the integral and command as a tuple and call `clamp`. MATLAB lists both outputs in the signature and uses `min(max(...))` for scalar clipping. Each implementation carries the integral as explicit state for replay. This PI example freezes integration based on a scalar output limit. The motor pilot applies a shared voltage limit across its two current axes.
+Cadlo and Julia return the integral and command as a tuple and call `clamp` (`Math.clamp` in Cadlo). MATLAB lists both outputs in the signature and uses `min(max(...))` for scalar clipping. Each implementation carries the integral as explicit state for replay. This PI example freezes integration based on a scalar output limit. The motor pilot applies a shared voltage limit across its two current axes.
 
 ## Run the examples
 
@@ -31,6 +31,7 @@ From the repository root:
 
 ```text
 cadlo test examples/numerical-comparison/cadlo/state_space_step.cadlo
+cadlo test examples/numerical-comparison/cadlo/pi_step.cadlo
 julia examples/numerical-comparison/julia/run_examples.jl
 matlab -batch "addpath('examples/numerical-comparison/matlab'); run_examples"
 ```
