@@ -2,7 +2,7 @@
   "name": "cadlo",
   "displayName": "Cadlo",
   "description": "Syntax highlighting and block diagrams for the Cadlo language.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "publisher": "Elan8",
   "license": "MIT",
   "engines": { "vscode": "^1.75.0" },
