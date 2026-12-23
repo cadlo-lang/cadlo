@@ -1,0 +1,21 @@
+// The hotend's temperature controller as a Cadlo block: heat at 80 W until the block reaches
+// 483.45 K, then hold the heater off until it falls to 482.85 K. firmware/src/main.rs does the same
+// on a Cortex-M4F; this is the prototype of that algorithm, run ideal by Run42 against the same
+// plant and verification case.
+
+block def HotendController {
+    input temperature: F64 [K]
+    output power: F64 [W] = 0.0 [W]
+
+    initial state Heating {
+        entry { power = 80.0 [W] }
+        if temperature >= 483.45 [K] -> Holding
+    }
+
+    state Holding {
+        entry { power = 0.0 [W] }
+        if temperature <= 482.85 [K] -> Heating
+    }
+}
+
+export block hotend_controller: HotendController every 50 ms

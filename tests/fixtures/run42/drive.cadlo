@@ -1,0 +1,301 @@
+// Motor control for the brushless DC drive, as Cadlo blocks: the ideal prototype of the firmware in
+// firmware/src/algorithm.rs. Each block takes the three phase currents, the electrical angle, the
+// speed and the air-gap torque, and returns three half-bridge duty cycles. It also keeps the test
+// bench's measurements (speed overshoot, torque ripple), as the firmware does.
+//
+// `FieldOriented` is the firmware's `foc` build: a Clarke/Park transform of the measured currents,
+// PI current loops on the d and q axes with cross-coupling decoupling, and a speed loop that sets
+// the q-axis current.
+//
+// `BlockCommutation` is its `block` build: trapezoidal (six-step) commutation with current
+// regulation. Hall-style sectors from the electrical angle choose which two phases conduct, and
+// each phase has its own PI current loop on a rectangular reference, with back-EMF feed-forward.
+import std.Math
+
+// Nominal motor and inverter parameters, as written into the firmware.
+const R = 0.3
+const L = 0.0005
+const PSI = 0.01
+const POLE_PAIRS = 4.0
+const VDC = 24.0
+const I_LIMIT = 20.0
+const PI = 3.141592653589793
+
+// The speed reference steps from rest at 10 ms; the last window is measured from 0.2 s.
+const REFERENCE = 150.0
+
+// Current loops: bandwidth 2 pi 500 rad/s on an R-L load. Constants must be literals; the test at the
+// end of this file checks each against the formula the firmware computes it from.
+const CURRENT_WC = 3141.592653589793
+const KP_I = 1.5707963267948966
+const KI_I = 942.4777960769379
+// Speed loop: bandwidth 50 rad/s on the total inertia of 5e-4 kg m2, torque constant 1.5 p psi.
+const KT = 0.06
+const KP_W = 0.025
+const KI_W = 0.3125
+const T_LIMIT = 1.2
+
+// Half-bridge duties for three phase voltages: the common-mode voltage that centres the largest and
+// smallest phase is added (it does not change the phase currents), which gives the full linear
+// range of the DC link.
+fn duties(va: F64, vb: F64, vc: F64) -> (F64, F64, F64) {
+    highest = va
+    lowest = va
+    if vb > highest {
+        highest = vb
+    }
+    if vc > highest {
+        highest = vc
+    }
+    if vb < lowest {
+        lowest = vb
+    }
+    if vc < lowest {
+        lowest = vc
+    }
+    common = -(highest + lowest) / 2.0
+    return (
+        Math.clamp(0.5 + (va + common) / VDC, 0.0, 1.0),
+        Math.clamp(0.5 + (vb + common) / VDC, 0.0, 1.0),
+        Math.clamp(0.5 + (vc + common) / VDC, 0.0, 1.0)
+    )
+}
+
+// An angle brought into 0 .. 2 pi. The angles in this file are at most one turn out of range.
+fn wrap(angle: F64) -> F64 {
+    if angle < 0.0 {
+        return angle + 2.0 * PI
+    }
+    if angle >= 2.0 * PI {
+        return angle - 2.0 * PI
+    }
+    return angle
+}
+
+// The back-EMF waveform of the trapezoidal motor, as in the plant: 120 degree flat tops. A
+// triangle wave of the angle, then clipped.
+fn trapezoid(angle: F64) -> F64 {
+    a = wrap(angle + PI) - PI
+    triangle = -2.0 - 2.0 * a / PI
+    if abs(a) <= PI / 2.0 {
+        triangle = 2.0 * a / PI
+    } else if a > 0.0 {
+        triangle = 2.0 - 2.0 * a / PI
+    }
+    return Math.clamp(3.0 * triangle, -1.0, 1.0)
+}
+
+// Which way a phase conducts at an electrical angle, as three Hall switches sense it: 120 degrees
+// positive, 60 degrees off, 120 degrees negative, 60 degrees off.
+fn conduction(angle: F64) -> F64 {
+    a = wrap(angle)
+    if a >= PI / 6.0 and a < 5.0 * PI / 6.0 {
+        return 1.0
+    }
+    if a >= 7.0 * PI / 6.0 and a < 11.0 * PI / 6.0 {
+        return -1.0
+    }
+    return 0.0
+}
+
+block def FieldOriented {
+    input current_a: F64
+    input current_b: F64
+    input current_c: F64
+    input electrical_angle: F64
+    input speed: F64
+    input torque: F64
+    output duty_a: F64 = 0.5
+    output duty_b: F64 = 0.5
+    output duty_c: F64 = 0.5
+    output overshoot: F64 = 0.0
+    output torque_ripple: F64 = 0.0
+
+    var speed_integral: F64 = 0.0
+    var integral_d: F64 = 0.0
+    var integral_q: F64 = 0.0
+    var peak_speed: F64 = 0.0
+    var window_count: F64 = 0.0
+    var window_sum: F64 = 0.0
+    var window_min: F64 = 1000000.0
+    var window_max: F64 = -1000000.0
+
+    step {
+        stepped = clock.now >= instant(nanoseconds(10 ms))
+        windowed = clock.now >= instant(nanoseconds(200 ms))
+        reference = 0.0
+        if stepped {
+            reference = REFERENCE
+        }
+
+        // The speed loop: a limited torque command, the integrator held while it saturates.
+        error = reference - speed
+        unlimited = KP_W * error + speed_integral
+        torque_command = Math.clamp(unlimited, -T_LIMIT, T_LIMIT)
+        if abs(unlimited) <= T_LIMIT {
+            speed_integral = speed_integral + KI_W * error * dt
+        }
+
+        // Amplitude-invariant Park transform with the q axis along the back-EMF and d against cos.
+        angle_a = electrical_angle
+        angle_b = electrical_angle - 2.0 * PI / 3.0
+        angle_c = electrical_angle + 2.0 * PI / 3.0
+        id = -2.0 / 3.0 * (current_a * cos(angle_a) + current_b * cos(angle_b) + current_c * cos(angle_c))
+        iq = 2.0 / 3.0 * (current_a * sin(angle_a) + current_b * sin(angle_b) + current_c * sin(angle_c))
+        iq_reference = Math.clamp(torque_command / KT, -I_LIMIT, I_LIMIT)
+        we = POLE_PAIRS * speed
+
+        // The d and q current loops, with decoupling.
+        ed = 0.0 - id
+        eq = iq_reference - iq
+        vd = Math.clamp(KP_I * ed + integral_d - we * L * iq, -VDC / 2.0, VDC / 2.0)
+        vq = Math.clamp(KP_I * eq + integral_q + we * (L * id + PSI), -VDC / 2.0, VDC / 2.0)
+        if abs(vd) < VDC / 2.0 {
+            integral_d = integral_d + KI_I * ed * dt
+        }
+        if abs(vq) < VDC / 2.0 {
+            integral_q = integral_q + KI_I * eq * dt
+        }
+        va = -vd * cos(angle_a) + vq * sin(angle_a)
+        vb = -vd * cos(angle_b) + vq * sin(angle_b)
+        vc = -vd * cos(angle_c) + vq * sin(angle_c)
+
+        duty_a, duty_b, duty_c = duties(va, vb, vc)
+
+        // The test bench's measurements.
+        if stepped {
+            if speed > peak_speed {
+                peak_speed = speed
+            }
+        }
+        if windowed {
+            window_count = window_count + 1.0
+            window_sum = window_sum + torque
+            if torque < window_min {
+                window_min = torque
+            }
+            if torque > window_max {
+                window_max = torque
+            }
+        }
+        overshoot = 0.0
+        if peak_speed / REFERENCE - 1.0 > 0.0 {
+            overshoot = peak_speed / REFERENCE - 1.0
+        }
+        torque_ripple = 0.0
+        if window_count > 0.0 {
+            if abs(window_sum) > 0.0 {
+                torque_ripple = (window_max - window_min) / abs(window_sum / window_count)
+            }
+        }
+    }
+}
+
+block def BlockCommutation {
+    input current_a: F64
+    input current_b: F64
+    input current_c: F64
+    input electrical_angle: F64
+    input speed: F64
+    input torque: F64
+    output duty_a: F64 = 0.5
+    output duty_b: F64 = 0.5
+    output duty_c: F64 = 0.5
+    output overshoot: F64 = 0.0
+    output torque_ripple: F64 = 0.0
+
+    var speed_integral: F64 = 0.0
+    var integral_a: F64 = 0.0
+    var integral_b: F64 = 0.0
+    var integral_c: F64 = 0.0
+    var peak_speed: F64 = 0.0
+    var window_count: F64 = 0.0
+    var window_sum: F64 = 0.0
+    var window_min: F64 = 1000000.0
+    var window_max: F64 = -1000000.0
+
+    step {
+        stepped = clock.now >= instant(nanoseconds(10 ms))
+        windowed = clock.now >= instant(nanoseconds(200 ms))
+        reference = 0.0
+        if stepped {
+            reference = REFERENCE
+        }
+
+        // The speed loop: a limited torque command, the integrator held while it saturates.
+        error = reference - speed
+        unlimited = KP_W * error + speed_integral
+        torque_command = Math.clamp(unlimited, -T_LIMIT, T_LIMIT)
+        if abs(unlimited) <= T_LIMIT {
+            speed_integral = speed_integral + KI_W * error * dt
+        }
+
+        // The sector logic needs the angle within one turn, as a position sensor reports it. A
+        // model that wires the raw, ever-growing angle is refused here instead of misbehaving.
+        assert electrical_angle >= 0.0 and electrical_angle < 2.0 * PI
+
+        // Two phases conduct at a time, in the flat part of their back-EMF. Each phase regulates its
+        // own current on a rectangular reference, with back-EMF feed-forward.
+        theta = electrical_angle
+        angle_a = theta
+        angle_b = theta - 2.0 * PI / 3.0
+        angle_c = theta + 2.0 * PI / 3.0
+        magnitude = Math.clamp(torque_command / (2.0 * POLE_PAIRS * PSI), -I_LIMIT, I_LIMIT)
+        error_a = conduction(angle_a) * magnitude - current_a
+        error_b = conduction(angle_b) * magnitude - current_b
+        error_c = conduction(angle_c) * magnitude - current_c
+        va = Math.clamp(KP_I * error_a + integral_a + PSI * POLE_PAIRS * speed * trapezoid(angle_a), -VDC / 2.0, VDC / 2.0)
+        vb = Math.clamp(KP_I * error_b + integral_b + PSI * POLE_PAIRS * speed * trapezoid(angle_b), -VDC / 2.0, VDC / 2.0)
+        vc = Math.clamp(KP_I * error_c + integral_c + PSI * POLE_PAIRS * speed * trapezoid(angle_c), -VDC / 2.0, VDC / 2.0)
+        if abs(va) < VDC / 2.0 {
+            integral_a = integral_a + KI_I * error_a * dt
+        }
+        if abs(vb) < VDC / 2.0 {
+            integral_b = integral_b + KI_I * error_b * dt
+        }
+        if abs(vc) < VDC / 2.0 {
+            integral_c = integral_c + KI_I * error_c * dt
+        }
+        duty_a, duty_b, duty_c = duties(va, vb, vc)
+
+        // The test bench's measurements.
+        if stepped {
+            if speed > peak_speed {
+                peak_speed = speed
+            }
+        }
+        if windowed {
+            window_count = window_count + 1.0
+            window_sum = window_sum + torque
+            if torque < window_min {
+                window_min = torque
+            }
+            if torque > window_max {
+                window_max = torque
+            }
+        }
+        overshoot = 0.0
+        if peak_speed / REFERENCE - 1.0 > 0.0 {
+            overshoot = peak_speed / REFERENCE - 1.0
+        }
+        torque_ripple = 0.0
+        if window_count > 0.0 {
+            if abs(window_sum) > 0.0 {
+                torque_ripple = (window_max - window_min) / abs(window_sum / window_count)
+            }
+        }
+    }
+}
+
+export block field_oriented: FieldOriented every 100 us
+export block block_commutation: BlockCommutation every 100 us
+
+test "the derived constants follow the firmware's definitions" {
+    assert CURRENT_WC ~= 2.0 * PI * 500.0 within 1e-12
+    assert KP_I ~= L * CURRENT_WC within 1e-12
+    assert KI_I ~= R * CURRENT_WC within 1e-12
+    assert KT ~= 1.5 * POLE_PAIRS * PSI within 1e-12
+    assert KP_W ~= 5.0e-4 * 50.0 within 1e-12
+    assert KI_W ~= KP_W * 50.0 / 4.0 within 1e-12
+    assert T_LIMIT ~= KT * I_LIMIT within 1e-12
+}

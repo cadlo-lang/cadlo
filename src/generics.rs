@@ -720,6 +720,7 @@ fn collect_function_instances(
     created: &mut Vec<(usize, Option<String>, Function)>,
 ) -> Result<(), Diagnostic> {
     let mut env = BTreeMap::new();
+    let known = function_results(project);
     let functions = scope(project, file, module.as_deref()).functions.clone();
     for function in &functions {
         if !function.type_params.is_empty() {
@@ -734,8 +735,11 @@ fn collect_function_instances(
             file,
             module.as_deref(),
             function,
-            generics,
-            created,
+            &mut RewriteCtx {
+                generics,
+                created,
+                known: &known,
+            },
             &mut env,
         )?;
     }
@@ -754,7 +758,16 @@ fn collect_function_instances(
         }
         env.insert("dt".into(), block_real_type(&block));
         if let Some(init) = &block.init {
-            let init = rewrite_stmts(&mut RewriteCtx { generics, created }, init, &mut env, None)?;
+            let init = rewrite_stmts(
+                &mut RewriteCtx {
+                    generics,
+                    created,
+                    known: &known,
+                },
+                init,
+                &mut env,
+                None,
+            )?;
             if let Some(target) = scope_mut(project, file, module.as_deref())
                 .blocks
                 .iter_mut()
@@ -764,7 +777,16 @@ fn collect_function_instances(
             }
         }
         if let Some(step) = &block.step {
-            let step = rewrite_stmts(&mut RewriteCtx { generics, created }, step, &mut env, None)?;
+            let step = rewrite_stmts(
+                &mut RewriteCtx {
+                    generics,
+                    created,
+                    known: &known,
+                },
+                step,
+                &mut env,
+                None,
+            )?;
             if let Some(target) = scope_mut(project, file, module.as_deref())
                 .blocks
                 .iter_mut()
@@ -787,7 +809,11 @@ fn collect_function_instances(
             continue;
         }
         let rewritten = rewrite_stmts(
-            &mut RewriteCtx { generics, created },
+            &mut RewriteCtx {
+                generics,
+                created,
+                known: &known,
+            },
             &statements,
             &mut env,
             None,
@@ -812,16 +838,10 @@ fn rewrite_function_calls(
     file: usize,
     module: Option<&str>,
     function: &Function,
-    generics: &[(usize, Option<String>, Function)],
-    created: &mut Vec<(usize, Option<String>, Function)>,
+    ctx: &mut RewriteCtx<'_>,
     env: &mut BTreeMap<String, TypeRef>,
 ) -> Result<(), Diagnostic> {
-    let body = rewrite_stmts(
-        &mut RewriteCtx { generics, created },
-        &function.body,
-        env,
-        Some(&function.result),
-    )?;
+    let body = rewrite_stmts(ctx, &function.body, env, Some(&function.result))?;
     if let Some(existing) = scope_mut(project, file, module)
         .functions
         .iter_mut()
@@ -835,6 +855,70 @@ fn rewrite_function_calls(
 struct RewriteCtx<'a> {
     generics: &'a [(usize, Option<String>, Function)],
     created: &'a mut Vec<(usize, Option<String>, Function)>,
+    /// The result types of the project's functions that are not generic, by name.
+    known: &'a BTreeMap<String, TypeRef>,
+}
+
+impl RewriteCtx<'_> {
+    fn calls(&self) -> Calls<'_> {
+        Calls {
+            known: self.known,
+            created: self.created,
+        }
+    }
+}
+
+/// What the result type of a call to a function of the project is: the declared result of a
+/// function that is not generic, or of a specialization already made. The name of a call is
+/// matched by its last segment, as `Math.clamp_F64` is `clamp_F64`.
+struct Calls<'a> {
+    known: &'a BTreeMap<String, TypeRef>,
+    created: &'a [(usize, Option<String>, Function)],
+}
+
+impl Calls<'_> {
+    fn none() -> Calls<'static> {
+        static EMPTY: BTreeMap<String, TypeRef> = BTreeMap::new();
+        Calls {
+            known: &EMPTY,
+            created: &[],
+        }
+    }
+
+    fn result(&self, name: &str) -> Option<TypeRef> {
+        let member = name.rsplit('.').next().unwrap_or(name);
+        self.created
+            .iter()
+            .find(|(_, _, function)| function.name.text == member)
+            .map(|(_, _, function)| function.result.clone())
+            .or_else(|| self.known.get(member).cloned())
+    }
+}
+
+/// The declared result types of the functions that are not generic. A name declared twice with
+/// different results is left out rather than guessed.
+fn function_results(project: &Project) -> BTreeMap<String, TypeRef> {
+    let mut results: BTreeMap<String, Option<TypeRef>> = BTreeMap::new();
+    for source in &project.sources {
+        let scopes = std::iter::once(&source.ast.root)
+            .chain(source.ast.modules.iter().map(|module| &module.scope));
+        for scope in scopes {
+            for function in scope.functions.iter().filter(|f| f.type_params.is_empty()) {
+                let entry = results.entry(function.name.text.clone());
+                entry
+                    .and_modify(|known| {
+                        if known.as_ref().map(TypeRef::text) != Some(function.result.text()) {
+                            *known = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(function.result.clone()));
+            }
+        }
+    }
+    results
+        .into_iter()
+        .filter_map(|(name, result)| result.map(|result| (name, result)))
+        .collect()
 }
 
 fn rewrite_stmts(
@@ -861,7 +945,7 @@ fn rewrite_stmt(
             let expected = names.first().and_then(|name| env.get(&name.text)).cloned();
             let value = rewrite_expr(ctx, value, env, expected.as_ref())?;
             if let [name] = names.as_slice() {
-                if let Some(ty) = infer_expr(&value, env) {
+                if let Some(ty) = infer_expr(&value, env, &ctx.calls()) {
                     env.insert(name.text.clone(), ty);
                 }
             }
@@ -933,7 +1017,8 @@ fn rewrite_expr(
                             .is_some_and(|(_, member)| member == function.name.text)
                 })
             {
-                let args = infer_type_args(generic, arguments, env, expected, name.span)?;
+                let args =
+                    infer_type_args(generic, arguments, env, expected, name.span, &ctx.calls())?;
                 let specialized = specialized_name(&generic.name.text, &args);
                 instantiate_function(
                     generic,
@@ -1030,13 +1115,14 @@ fn infer_type_args(
     env: &BTreeMap<String, TypeRef>,
     expected: Option<&TypeRef>,
     span: Span,
+    calls: &Calls<'_>,
 ) -> Result<Vec<TypeRef>, Diagnostic> {
     let mut inferred = BTreeMap::new();
     for ((_, argument), (_, ty)) in arguments.iter().zip(&generic.parameters) {
         if is_numeric_literal(argument) {
             continue;
         }
-        if let Some(actual) = infer_expr(argument, env) {
+        if let Some(actual) = infer_expr(argument, env, calls) {
             unify(ty, &actual, generic, &mut inferred);
         }
     }
@@ -1047,7 +1133,7 @@ fn infer_type_args(
         if !is_numeric_literal(argument) {
             continue;
         }
-        if let Some(actual) = infer_expr(argument, env) {
+        if let Some(actual) = infer_expr(argument, env, calls) {
             unify(ty, &actual, generic, &mut inferred);
         }
     }
@@ -1144,7 +1230,7 @@ fn infer_block_arg(target: &Block, instance: &Instance, param: &str) -> Option<T
                 .as_ref()
                 .is_some_and(|label| label.text == port.name.text)
         }) {
-            if let Some(ty) = infer_expr(value, &BTreeMap::new()) {
+            if let Some(ty) = infer_expr(value, &BTreeMap::new(), &Calls::none()) {
                 return Some(ty);
             }
         }
@@ -1152,7 +1238,7 @@ fn infer_block_arg(target: &Block, instance: &Instance, param: &str) -> Option<T
     None
 }
 
-fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>) -> Option<TypeRef> {
+fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>, calls: &Calls<'_>) -> Option<TypeRef> {
     match &expr.kind {
         ExprKind::Name(name) => env.get(&name.text).cloned(),
         ExprKind::I64(_) => Some(named("I64", expr.span)),
@@ -1160,33 +1246,30 @@ fn infer_expr(expr: &Expr, env: &BTreeMap<String, TypeRef>) -> Option<TypeRef> {
         ExprKind::F64(_) => Some(named("F64", expr.span)),
         ExprKind::Bool(_) => Some(named("Bool", expr.span)),
         ExprKind::Duration(_) => Some(named("Duration", expr.span)),
-        ExprKind::Unit(inner, _) => infer_expr(inner, env),
-        ExprKind::Unary(Unary::Neg, inner) => infer_expr(inner, env),
+        ExprKind::Unit(inner, _) => infer_expr(inner, env, calls),
+        ExprKind::Unary(Unary::Neg, inner) => infer_expr(inner, env, calls),
         ExprKind::If(_, then, otherwise) => {
-            infer_expr(then, env).or_else(|| infer_expr(otherwise, env))
+            infer_expr(then, env, calls).or_else(|| infer_expr(otherwise, env, calls))
         }
         ExprKind::Binary(Binary::Add | Binary::Sub | Binary::Mul | Binary::Div, left, right) => {
-            infer_expr(left, env).or_else(|| infer_expr(right, env))
+            infer_expr(left, env, calls).or_else(|| infer_expr(right, env, calls))
         }
         ExprKind::Call(name, _) if matches!(name.text.as_str(), "F32" | "F64" | "I64") => {
             Some(named(&name.text, expr.span))
         }
-        // Calls whose result has the type of their arguments, as `Math.clamp(x, lo, hi)` does.
-        // A call already specialized is named `clamp_F64`.
+        // The compiler's own math primitives return the type of their arguments.
         ExprKind::Call(name, arguments)
             if matches!(
-                name.text
-                    .rsplit('.')
-                    .next()
-                    .and_then(|member| member.split('_').next())
-                    .unwrap_or(""),
-                "clamp" | "min" | "max" | "abs" | "sqrt" | "sin" | "cos" | "floor" | "atan2"
+                name.text.as_str(),
+                "min" | "max" | "abs" | "sqrt" | "sin" | "cos" | "floor" | "atan2"
             ) =>
         {
             arguments
                 .iter()
-                .find_map(|(_, argument)| infer_expr(argument, env))
+                .find_map(|(_, argument)| infer_expr(argument, env, calls))
         }
+        // Any other call has the result its function declares, after specialization.
+        ExprKind::Call(name, _) => calls.result(&name.text),
         ExprKind::Convert(ty, _) => Some(ty.clone()),
         _ => None,
     }

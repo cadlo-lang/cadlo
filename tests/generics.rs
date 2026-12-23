@@ -209,3 +209,35 @@ fn a_local_assigned_from_a_math_call_keeps_its_type_for_later_inference() {
     );
     success(cadlo().arg("check").arg(&path).arg("--controller"));
 }
+
+#[test]
+fn a_local_assigned_from_any_function_call_keeps_its_declared_type() {
+    // The result type of a call comes from the function's signature, after specialization, not
+    // from a list of names: a user's generic function and an ordinary one are covered alike.
+    let scratch = Scratch::new();
+    let path = scratch.write(
+        "results.cadlo",
+        "import std.Math\n\
+         const KT = 0.06\n\
+         const LIMIT = 20.0\n\
+         fn twice<T: Real>(x: T) -> T {\n\
+             return x + x\n\
+         }\n\
+         fn scaled(x: F64) -> F64 {\n\
+             return x * 3.0\n\
+         }\n\
+         block def B {\n\
+             input speed: F64\n\
+             output y: F64\n\
+             step {\n\
+                 doubled = twice(speed)\n\
+                 tripled = scaled(speed)\n\
+                 a = Math.clamp(doubled / KT, -LIMIT, LIMIT)\n\
+                 b = Math.clamp(tripled / KT, -LIMIT, LIMIT)\n\
+                 y = a + b\n\
+             }\n\
+         }\n\
+         export block b: B every 1 ms\n",
+    );
+    success(cadlo().arg("check").arg(&path).arg("--controller"));
+}
